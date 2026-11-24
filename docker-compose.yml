@@ -16,6 +16,8 @@ services:
       - OFFICER_CHAT_CHANNEL_ID=${OFFICER_CHAT_CHANNEL_ID}
       # Forward WoW system messages to the guild chat channel (0 = off, 1 = on)
       - SYSTEM_MESSAGES_ENABLED=${SYSTEM_MESSAGES_ENABLED:-0}
+      # Post guild achievement announcements to Discord (0 = off, 1 = on)
+      - ACHIEVEMENT_ANNOUNCEMENTS_ENABLED=${ACHIEVEMENT_ANNOUNCEMENTS_ENABLED:-1}
       - GUILD_ROLE_SYNC_ENABLED=${GUILD_ROLE_SYNC_ENABLED}
       - GUILD_ROLE_ID=${GUILD_ROLE_ID}
 
