@@ -4,6 +4,7 @@ import java.nio.charset.Charset
 import java.security.MessageDigest
 
 import wowchat.common._
+import wowchat.realm.HardwareIdTrailer
 import io.netty.buffer.{ByteBuf, PooledByteBufAllocator}
 
 import scala.util.Random
@@ -27,6 +28,39 @@ class GamePacketHandlerWotLK(realmId: Int, realmName: String, sessionKey: Array[
     0x09, 0xFA, 0x13, 0xB8, 0x42, 0x01, 0xDD, 0xC4, 0x31, 0x6E, 0x31, 0x0B, 0xCA, 0x5F, 0x7B, 0x7B,
     0x1C, 0x3E, 0x9E, 0xE1, 0x93, 0xC8, 0x8D
   ).map(_.toByte)
+
+  private var attestationWarned = false
+
+  override protected def channelParse(msg: Packet): Unit = {
+    msg.id match {
+      case SMSG_CLIENT_ATTESTATION if WowChatConfig.isCoa => handle_SMSG_CLIENT_ATTESTATION(msg)
+      case _ => super.channelParse(msg)
+    }
+  }
+
+  private def handle_SMSG_CLIENT_ATTESTATION(msg: Packet): Unit = {
+    val challenge = new Array[Byte](msg.byteBuf.readableBytes)
+    msg.byteBuf.readBytes(challenge)
+
+    ClientAttestation.configured match {
+      case None =>
+        if (!attestationWarned) {
+          attestationWarned = true
+          logger.error("The server asked for client attestation, but no usable attestation_build is configured " +
+            "(WOW_ATTESTATION_BUILD). The server will disconnect the bot once it enforces the check.")
+        }
+      case Some(build) =>
+        val hwid = HardwareIdTrailer.components(HardwareIdTrailer.configured)
+        ClientAttestation.respond(build, challenge, sessionKey, hwid) match {
+          case Some(answer) =>
+            val out = PooledByteBufAllocator.DEFAULT.buffer(answer.length, answer.length)
+            out.writeBytes(answer)
+            ctx.get.writeAndFlush(Packet(CMSG_CLIENT_ATTESTATION, out))
+          case None =>
+            logger.error(s"Ignored a malformed client attestation challenge of ${challenge.length} bytes")
+        }
+    }
+  }
 
   override protected def parseAuthChallenge(msg: Packet): AuthChallengeMessage = {
     val account = Global.config.wow.account

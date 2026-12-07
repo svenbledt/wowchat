@@ -13,7 +13,7 @@ import scala.reflect.runtime.universe.{TypeTag, typeOf}
 
 case class WowChatConfig(discord: DiscordConfig, wow: Wow, guildConfig: GuildConfig, channels: Seq[ChannelConfig], filters: Option[FiltersConfig])
 case class DiscordConfig(token: String, enableDotCommands: Boolean, dotCommandsWhitelist: Set[String], enableCommandsChannels: Set[String], enableTagFailedNotifications: Boolean, itemDatabase: Option[String], linkUrls: Map[String, String] = Map.empty)
-case class Wow(locale: String, platform: Platform.Value, realmBuild: Option[Int], gameBuild: Option[Int], realmlist: RealmListConfig, account: Array[Byte], password: String, character: String, enableServerMotd: Boolean)
+case class Wow(locale: String, platform: Platform.Value, realmBuild: Option[Int], gameBuild: Option[Int], realmlist: RealmListConfig, account: Array[Byte], password: String, character: String, enableServerMotd: Boolean, hardwareId: Option[String], attestationBuild: Option[String])
 case class RealmListConfig(name: String, host: String, port: Int)
 case class GuildConfig(notificationConfigs: Map[String, GuildNotificationConfig], roleSyncConfig: Option[GuildRoleSyncConfig], welcomeMessage: Option[WelcomeMessageConfig], hourlyAnnouncement: Option[HourlyAnnouncementConfig])
 case class GuildNotificationConfig(enabled: Boolean, format: String, channel: Option[String])
@@ -73,7 +73,9 @@ object WowChatConfig extends GamePackets {
         convertToUpper(wowConf.getString("account")),
         wowConf.getString("password"),
         wowConf.getString("character"),
-        getOpt[Boolean](wowConf, "enable_server_motd").getOrElse(true)
+        getOpt[Boolean](wowConf, "enable_server_motd").getOrElse(true),
+        getOpt[String](wowConf, "hardware_id").map(stripQuotes).map(_.trim).filter(_.nonEmpty),
+        getOpt[String](wowConf, "attestation_build").map(stripQuotes).map(_.trim).filter(_.nonEmpty)
       ),
       parseGuildConfig(guildConf),
       parseChannels(channelsConf),

@@ -126,6 +126,8 @@ Even though this bot does not do anything malicious, some servers may not like a
 - `GUILD_CHAT_CHANNEL_ID` - Discord channel for guild chat (name or ID)
 - `OFFICER_CHAT_CHANNEL_ID` - Discord channel for officer chat
 - `WOW_PLATFORM` - Platform to run on: Windows / Mac
+- `WOW_HARDWARE_ID` - Conquest of Azeroth only (`WOW_VERSION=coa`): text the hardware ID sent at login is derived from. Unset uses the account name; `off` sends the plain login.
+- `WOW_ATTESTATION_BUILD` - Conquest of Azeroth only: a copy of an approved client program, or a folder holding it (the newest file is used). The compose file sets it to `/app/attestation` and mounts the host folder `./attestation` there (`WOW_ATTESTATION_DIR` names another host folder), so dropping the client's `.exe` into that folder and restarting is enough. Never commit the file. The server asks the bot to prove an approved build at login and at random times; without the file the bot is disconnected once the server enforces that check.
 - `ITEM_DATABASE` - The Database to get item data from
 - `WOW_VERSION` - Server version (1.12.1, 2.4.3, 3.3.5, 4.3.4, or 5.4.8; `coa` for Conquest of Azeroth, which connects as 3.3.5a and shows CoA class names)
 - `WOW_REALMLIST` - Server address (e.g., logon.server.com)

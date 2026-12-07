@@ -31,6 +31,11 @@ services:
       - GUILD_HOURLY_ANNOUNCEMENT_MESSAGE=${GUILD_HOURLY_ANNOUNCEMENT_MESSAGE}
 
       - WOW_PLATFORM=${WOW_PLATFORM:-Mac}
+      # Conquest of Azeroth only: text the hardware ID sent at login is derived from (unset: the account name; off: none)
+      - WOW_HARDWARE_ID=${WOW_HARDWARE_ID:-}
+      # Conquest of Azeroth only: where the bot finds the approved client program it proves its build with.
+      # A folder (the newest file in it is used) or one file; the folder below is mounted for it.
+      - WOW_ATTESTATION_BUILD=${WOW_ATTESTATION_BUILD:-/app/attestation}
       - ITEM_DATABASE=${ITEM_DATABASE:-"https://www.wowhead.com/wotlk/"}
       # Optional link URL templates per type, {id} = linked ID (e.g. https://coa-development.org/items/{id})
       # Unset types fall back to ITEM_DATABASE
@@ -48,10 +53,13 @@ services:
       - WOW_PASSWORD=${WOW_PASSWORD}
       - WOW_CHARACTER=${WOW_CHARACTER}
 
-    # Optional: Mount custom configuration file
-    # Note: Config is already in the image, only uncomment if you need to override
-    # volumes:
-    #   - ./wowchat.conf:/app/wowchat.conf:ro
+    volumes:
+      # Conquest of Azeroth only: put the approved client program (the .exe) into this host folder.
+      # WOW_ATTESTATION_DIR sets another host folder, for example an absolute path on the server.
+      - ${WOW_ATTESTATION_DIR:-./attestation}:/app/attestation:ro
+      # Optional: Mount custom configuration file
+      # Note: Config is already in the image, only uncomment if you need to override
+      # - ./wowchat.conf:/app/wowchat.conf:ro
       # Optional: Mount logs directory if you want to persist logs
       # - ./logs:/app/logs
 

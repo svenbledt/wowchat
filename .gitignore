@@ -3,3 +3,6 @@
 target
 GreetBot
 .env
+
+# Approved client program for the attestation check (private, never committed)
+attestation/

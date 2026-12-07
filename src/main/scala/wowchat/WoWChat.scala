@@ -4,7 +4,7 @@ import java.util.concurrent.{Executors, TimeUnit}
 
 import wowchat.common.{CommonConnectionCallback, Global, ReconnectDelay, WowChatConfig}
 import wowchat.discord.Discord
-import wowchat.game.GameConnector
+import wowchat.game.{ClientAttestation, GameConnector}
 import wowchat.realm.{RealmConnectionCallback, RealmConnector}
 import com.typesafe.scalalogging.StrictLogging
 import io.netty.channel.nio.NioEventLoopGroup
@@ -24,6 +24,10 @@ object WoWChat extends StrictLogging {
       "wowchat.conf"
     }
     Global.config = WowChatConfig(confFile)
+    if (WowChatConfig.isCoa) {
+      // measured once here, so a bad attestation_build shows in the log at start, not at the first challenge
+      ClientAttestation.configured
+    }
 
     try {
       checkForNewVersion
@@ -35,6 +39,7 @@ object WoWChat extends StrictLogging {
 
       private val reconnectExecutor = Executors.newSingleThreadScheduledExecutor
       private val reconnectDelay = new ReconnectDelay
+      private var refusals = 0
 
       override def connect: Unit = {
         Global.group = new NioEventLoopGroup
@@ -46,7 +51,7 @@ object WoWChat extends StrictLogging {
 
           override def disconnected: Unit = doReconnect
 
-          override def error: Unit = sys.exit(1)
+          override def error: Unit = retryAfterRefusal
         })
 
         realmConnector.connect
@@ -56,7 +61,25 @@ object WoWChat extends StrictLogging {
         new GameConnector(host, port, realmName, realmId, sessionKey, this).connect
       }
 
-      override def connected: Unit = reconnectDelay.reset
+      override def connected: Unit = {
+        refusals = 0
+        reconnectDelay.reset
+      }
+
+      // Exiting here would make a restart policy reconnect to Discord every few seconds,
+      // which Discord answers by resetting the bot token. Stay connected and retry slowly.
+      def retryAfterRefusal: Unit = {
+        Global.group.shutdownGracefully()
+        Global.discord.changeRealmStatus("Login refused")
+        refusals += 1
+        val delay = math.min(60L << math.min(refusals - 1, 5), 1800L)
+        logger.error(s"The server refused the login for a reason a retry rarely fixes (see the error above). " +
+          s"Staying connected to Discord and trying again in $delay seconds...")
+
+        reconnectExecutor.schedule(new Runnable {
+          override def run(): Unit = connect
+        }, delay, TimeUnit.SECONDS)
+      }
 
       override def disconnected: Unit = doReconnect
 

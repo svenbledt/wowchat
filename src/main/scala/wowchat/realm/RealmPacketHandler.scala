@@ -75,7 +75,9 @@ class RealmPacketHandler(realmConnectionCallback: RealmConnectionCallback)
     }
     val localeString = Global.config.wow.locale
 
-    val byteBuf = PooledByteBufAllocator.DEFAULT.buffer(50, 100)
+    val hardwareIdTrailer = HardwareIdTrailer.configured
+
+    val byteBuf = PooledByteBufAllocator.DEFAULT.buffer(50, 400)
 
     // seems to be 3 for vanilla and 8 for bc/wotlk
     if (WowChatConfig.getExpansion == WowExpansion.Vanilla) {
@@ -83,7 +85,7 @@ class RealmPacketHandler(realmConnectionCallback: RealmConnectionCallback)
     } else {
       byteBuf.writeByte(8)
     }
-    byteBuf.writeShortLE(30 + accountConfig.length) // size
+    byteBuf.writeShortLE(30 + accountConfig.length + hardwareIdTrailer.length) // size
     byteBuf.writeIntLE(ByteUtils.stringToInt("WoW"))
     byteBuf.writeByte(version(0))
     byteBuf.writeByte(version(1))
@@ -99,6 +101,7 @@ class RealmPacketHandler(realmConnectionCallback: RealmConnectionCallback)
     byteBuf.writeByte(1)
     byteBuf.writeByte(accountConfig.length)
     byteBuf.writeBytes(accountConfig)
+    byteBuf.writeBytes(hardwareIdTrailer)
 
     ctx.writeAndFlush(Packet(RealmPackets.CMD_AUTH_LOGON_CHALLENGE, byteBuf))
 
