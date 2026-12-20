@@ -233,3 +233,57 @@ pub fn hourly_text(message: &str) -> String {
         .replace("\\'", "'")
         .replace("\\\"", "\"")
 }
+
+/// One `SMSG_WHO` result; class, race and zone are ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhoEntry {
+    pub name: String,
+    pub guild: String,
+    pub level: u32,
+    pub class: u8,
+    pub race: u32,
+    pub zone: u32,
+}
+
+/// CMSG_WHO for one name: any level 0-100, any race and class, no zones or extra strings.
+#[must_use]
+pub fn build_who(name: &str) -> bytes::Bytes {
+    use bytes::BufMut as _;
+    let mut b = bytes::BytesMut::with_capacity(26 + name.len());
+    b.put_u32_le(0);
+    b.put_u32_le(100);
+    b.put_slice(name.as_bytes());
+    b.put_slice(&[0, 0]);
+    b.put_u32_le(u32::MAX);
+    b.put_u32_le(u32::MAX);
+    b.put_u32_le(0);
+    b.put_u32_le(0);
+    b.freeze()
+}
+
+/// SMSG_WHO (TBC and WotLK carry a gender byte before the zone).
+#[must_use]
+pub fn parse_who_wotlk(body: &[u8]) -> Option<Vec<WhoEntry>> {
+    let mut r = Reader::new(body);
+    let count = r.u32()?;
+    r.u32()?;
+    (0..count)
+        .map(|_| {
+            let name = r.cstring()?;
+            let guild = r.cstring()?;
+            let level = r.u32()?;
+            let class = u8::try_from(r.u32()? & 0xFF).ok()?;
+            let race = r.u32()?;
+            r.skip(1)?;
+            let zone = r.u32()?;
+            Some(WhoEntry {
+                name,
+                guild,
+                level,
+                class,
+                race,
+                zone,
+            })
+        })
+        .collect()
+}

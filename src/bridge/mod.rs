@@ -5,6 +5,7 @@ pub mod filters;
 pub mod links;
 pub mod tags;
 pub mod text;
+pub mod who;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -141,6 +142,7 @@ impl Bridge {
             }
             GameEvent::GuildEvent { kind, strings } => self.guild_event(*kind, strings),
             GameEvent::Achievement { name, id } => self.achievement(name, *id),
+            GameEvent::WhoResult(_) => Vec::new(),
             GameEvent::Connected { realm } => {
                 self.realm.clone_from(realm);
                 Vec::new()
@@ -309,12 +311,7 @@ impl Bridge {
 
     fn avatar(&self, class: Option<u8>) -> Option<String> {
         let slug = icon_slug(class?, self.cfg.wow.expansion, self.cfg.wow.coa)?;
-        let base = self.cfg.discord.class_icon_base_url.trim();
-        Some(if base.is_empty() {
-            format!("{DEFAULT_ICON_BASE}{slug}.png")
-        } else {
-            format!("{}/{slug}.png", base.trim_end_matches('/'))
-        })
+        Some(format!("{}{slug}.png", icon_base(&self.cfg)))
     }
 
     pub fn on_discord(&mut self, m: &IncomingMessage) -> Vec<Action> {
@@ -424,4 +421,15 @@ fn event_channels(cfg: &Config, channels: &[(u64, String)]) -> HashMap<String, V
             Some((key.clone(), ids))
         })
         .collect()
+}
+
+/// Where the class icons live, ending in `/`.
+#[must_use]
+pub fn icon_base(cfg: &Config) -> String {
+    let base = cfg.discord.class_icon_base_url.trim();
+    if base.is_empty() {
+        DEFAULT_ICON_BASE.to_owned()
+    } else {
+        format!("{}/", base.trim_end_matches('/'))
+    }
 }

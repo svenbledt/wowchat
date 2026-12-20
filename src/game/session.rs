@@ -271,6 +271,7 @@ impl Session {
                 let body = chat::build_chat(tp, self.lang, &text, target.as_deref());
                 send(conn, op::CMSG_MESSAGECHAT, body).await
             }
+            GameCommand::Who { name } => send(conn, op::CMSG_WHO, guild::build_who(&name)).await,
             GameCommand::Logout => self.logout(conn).await,
         }
     }
@@ -334,6 +335,12 @@ impl Session {
                 Ok(())
             }
             op::SMSG_GUILD_EVENT => self.guild_event(conn, &p.body).await,
+            op::SMSG_WHO => {
+                if let Some(results) = guild::parse_who_wotlk(&p.body) {
+                    self.emit(GameEvent::WhoResult(results)).await;
+                }
+                Ok(())
+            }
             op::SMSG_INVALIDATE_PLAYER => {
                 if let Some(guid) = Reader::new(&p.body).u64() {
                     self.names.remove(&guid);

@@ -224,6 +224,7 @@ fn log_event(event: &GameEvent) {
         GameEvent::Guild(g) => tracing::debug!("guild roster: {} members", g.members.len()),
         GameEvent::GuildEvent { kind, strings } => tracing::debug!("guild event {kind:?}: {strings:?}"),
         GameEvent::Achievement { name, id } => tracing::debug!("achievement {id} by {name}"),
+        GameEvent::WhoResult(r) => tracing::debug!("who: {} results", r.len()),
     }
 }
 

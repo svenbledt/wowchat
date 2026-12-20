@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::guild::{GuildEventKind, GuildSnapshot};
+use super::guild::{GuildEventKind, GuildSnapshot, WhoEntry};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
@@ -36,6 +36,7 @@ pub enum GameEvent {
         name: String,
         id: u32,
     },
+    WhoResult(Vec<WhoEntry>),
     Disconnected {
         reason: String,
     },
@@ -51,6 +52,10 @@ pub enum GameCommand {
         tp: u8,
         text: String,
         target: Option<String>,
+    },
+    /// Look a player up; answered by `GameEvent::WhoResult`.
+    Who {
+        name: String,
     },
     Logout,
 }
