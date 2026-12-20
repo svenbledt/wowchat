@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 
 use thiserror::Error;
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 use twilight_http::Client;
 use twilight_model::id::Id;
 
@@ -93,7 +93,10 @@ impl WebhookPool {
         };
         match api.execute(&hook, username, avatar_url, text).await {
             Ok(()) => return RelayOutcome::Sent,
-            Err(ApiError::NotFound) => self.forget(channel, hook.id),
+            Err(ApiError::NotFound) => {
+                warn!("The webhook in channel {channel} was deleted; creating a new one");
+                self.forget(channel, hook.id);
+            }
             Err(e) => {
                 error!("Webhook post to {channel} failed: {e}: {text}");
                 return RelayOutcome::Fallback;
@@ -102,6 +105,7 @@ impl WebhookPool {
         let Some(hook) = self.create(api, channel).await else {
             return RelayOutcome::Fallback;
         };
+        info!("Created a new webhook in channel {channel}");
         match api.execute(&hook, username, avatar_url, text).await {
             Ok(()) => RelayOutcome::Sent,
             Err(e) => {

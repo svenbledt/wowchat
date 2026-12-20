@@ -65,7 +65,22 @@ struct Placed {
 
 enum Source {
     Memory(Vec<u8>),
-    File { path: PathBuf, len: u64 },
+    File { path: PathBuf, stamp: Stamp },
+}
+
+/// Size and change time: a client replaced while running no longer matches its measurement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn stamp_of(path: &Path) -> std::io::Result<Stamp> {
+    let meta = std::fs::metadata(path)?;
+    Ok(Stamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
 }
 
 type Reader<'a> = dyn FnMut(u64, &mut [u8]) -> Res<()> + 'a;
@@ -91,6 +106,21 @@ impl Build {
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
         self.digest
+    }
+
+    /// `Err` with the reason when the measured client file was replaced or cannot be read.
+    pub fn check_client(&self) -> Result<(), String> {
+        let Source::File { path, stamp } = &self.source else {
+            return Ok(());
+        };
+        match stamp_of(path) {
+            Ok(now) if now == *stamp => Ok(()),
+            Ok(_) => Err(format!(
+                "{} changed since start; restart the bot to measure the new client",
+                path.display()
+            )),
+            Err(e) => Err(format!("{} cannot be read ({e})", path.display())),
+        }
     }
 }
 
@@ -163,6 +193,7 @@ fn hmac(key: &[u8]) -> Hmac<Sha256> {
 #[must_use]
 pub fn load_configured(configured: Option<&Path>) -> Option<Build> {
     let path = build_file(configured?)?;
+    let stamp = stamp_of(&path).ok();
     match std::fs::read(&path) {
         Err(e) => {
             error!(
@@ -174,7 +205,10 @@ pub fn load_configured(configured: Option<&Path>) -> Option<Build> {
         Ok(bytes) => match measure(&bytes) {
             Ok(mut build) => {
                 build.source = Source::File {
-                    len: bytes.len() as u64,
+                    stamp: Stamp {
+                        len: bytes.len() as u64,
+                        modified: stamp.and_then(|s| s.modified),
+                    },
                     path: path.clone(),
                 };
                 info!(
@@ -438,6 +472,7 @@ pub fn respond(
     if version != PROTOCOL_VERSION || (purpose != PURPOSE_LOGIN && purpose != PURPOSE_HEARTBEAT) {
         return None;
     }
+    build.check_client().ok()?;
     let sequence = u32_at(challenge, 2).ok()?;
     let nonce = &challenge[6..6 + NONCE_SIZE];
 
@@ -518,21 +553,7 @@ impl Source {
     fn open(&self) -> Open<'_> {
         match self {
             Self::Memory(bytes) => Open::Memory(bytes),
-            Self::File { path, len } => {
-                let file = std::fs::File::open(path).map_err(|e| e.to_string());
-                let now = file
-                    .as_ref()
-                    .ok()
-                    .and_then(|f| f.metadata().ok())
-                    .map(|m| m.len());
-                if now.is_some_and(|now| now != *len) {
-                    error!(
-                        "{} changed since start; restart the bot to measure the new client",
-                        path.display()
-                    );
-                }
-                Open::File(file, path)
-            }
+            Self::File { path, .. } => Open::File(std::fs::File::open(path).map_err(|e| e.to_string()), path),
         }
     }
 }

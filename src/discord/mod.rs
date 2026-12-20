@@ -1,13 +1,14 @@
 //! Discord gateway and REST: one shard, a small cache, commands executed one at a time.
 
 pub mod directory;
+pub mod gate;
 pub mod incoming;
 pub mod send;
 pub mod webhooks;
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::bail;
 use tokio::sync::{mpsc, watch};
@@ -19,7 +20,7 @@ use twilight_gateway::{
 };
 use twilight_http::Client;
 use twilight_model::gateway::CloseCode;
-use twilight_model::gateway::payload::outgoing::UpdatePresence;
+use twilight_model::gateway::payload::outgoing::{RequestGuildMembers, UpdatePresence};
 use twilight_model::gateway::presence::{Activity, ActivityType, Status};
 
 pub use self::incoming::IncomingMessage;
@@ -128,13 +129,17 @@ struct Links<'a> {
 
 async fn run_shard(shard: &mut Shard, links: &Links<'_>, shutdown: &CancellationToken) -> anyhow::Result<()> {
     let mut self_id = 0;
-    let mut pending = HashSet::new();
-    let mut ready = false;
+    let mut gate = gate::ReadyGate::default();
     loop {
+        let wait = gate.deadline();
         let item = tokio::select! {
             () = shutdown.cancelled() => {
                 close(shard).await;
                 return Ok(());
+            }
+            () = sleep_until(wait) => {
+                open_gate(&mut gate, links, self_id).await;
+                continue;
             }
             item = shard.next_event(EventTypeFlags::all()) => item,
         };
@@ -152,8 +157,7 @@ async fn run_shard(shard: &mut Shard, links: &Links<'_>, shutdown: &Cancellation
                 info!("Connected to Discord as {}", r.user.name);
                 self_id = r.user.id.get();
                 links.self_id.send_replace(self_id);
-                pending = r.guilds.iter().map(|g| g.id).collect();
-                ready = false;
+                gate.on_ready(r.guilds.iter().map(|g| g.id.get()), Instant::now());
                 // A fresh session starts without the status set before it.
                 let last = links.presence.borrow().clone();
                 if let Some(text) = last {
@@ -162,9 +166,12 @@ async fn run_shard(shard: &mut Shard, links: &Links<'_>, shutdown: &Cancellation
             }
             Event::Resumed => info!("Reconnected to Discord"),
             Event::GuildCreate(g) => {
-                pending.remove(&g.id());
+                gate.on_guild(g.id().get());
+                // Without the presence intent Discord sends members only on request.
+                let request = RequestGuildMembers::builder(g.id()).query("", None);
+                shard.command(&request);
             }
-            Event::MessageCreate(m) if ready => {
+            Event::MessageCreate(m) if gate.is_open() => {
                 let dir = links.directory.borrow().clone();
                 let hooks = links.own_webhooks.borrow().clone();
                 if let Some(dir) = dir
@@ -189,14 +196,27 @@ async fn run_shard(shard: &mut Shard, links: &Links<'_>, shutdown: &Cancellation
             }
             _ => {}
         }
-        if !ready && self_id != 0 && pending.is_empty() {
-            ready = true;
-            let dir: Arc<dyn Directory> =
-                Arc::new(directory::CacheDirectory::new(Arc::clone(links.cache), self_id));
-            links.directory.send_replace(Some(dir));
-            let _ = links.events.send(DiscordEvent::Ready).await;
-        }
+        open_gate(&mut gate, links, self_id).await;
     }
+}
+
+async fn sleep_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at.into()).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn open_gate(gate: &mut gate::ReadyGate, links: &Links<'_>, self_id: u64) {
+    let Some(opened) = gate.poll(Instant::now()) else {
+        return;
+    };
+    if let gate::Opened::TimedOut { missing } = opened {
+        warn!("{missing} Discord server(s) sent no data in time; relaying without them");
+    }
+    let dir: Arc<dyn Directory> = Arc::new(directory::CacheDirectory::new(Arc::clone(links.cache), self_id));
+    links.directory.send_replace(Some(dir));
+    let _ = links.events.send(DiscordEvent::Ready).await;
 }
 
 /// Sends a normal close frame so the bot shows offline at once, then waits briefly for the echo.

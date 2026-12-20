@@ -468,6 +468,10 @@ impl Session {
             }
             return Ok(());
         };
+        if let Err(reason) = build.check_client() {
+            error!("Client attestation not answered: {reason}");
+            return Ok(());
+        }
         let components = hwid::components(&hwid::configured(&self.cfg.wow));
         let Some(answer) = attestation::respond(build, challenge, &self.realm.session_key, &components)
         else {

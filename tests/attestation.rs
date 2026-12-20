@@ -214,3 +214,24 @@ fn real_client_answers_digest() {
     let build = attestation::load_configured(Some(std::path::Path::new(&path))).unwrap();
     println!("ANSWERS {}", answers_digest(&build, 200));
 }
+
+#[test]
+fn a_client_file_replaced_while_running_gets_no_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("client.exe");
+    std::fs::write(&path, tiny_pe(CODE)).unwrap();
+    let build = attestation::load_configured(Some(&path)).unwrap();
+    assert_eq!(build.check_client(), Ok(()));
+    let mut newer = tiny_pe(CODE);
+    newer[0x220] ^= 1;
+    std::fs::write(&path, newer).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    assert!(build.check_client().is_err(), "same size, newer file");
+    assert!(attestation::respond(&build, &challenge(1, 1), &[5; 40], &[]).is_none());
+}
