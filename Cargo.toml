@@ -1,0 +1,61 @@
+[package]
+name = "wowchat"
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "GPL-3.0-only"
+description = "Discord <-> World of Warcraft chat bridge"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.23.1"
+bytes = "1.12.2"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+emojis = "0.9"
+fancy-regex = "0.21"
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+futures-util = { version = "0.3.34", features = ["sink"] }
+hmac = "0.13.0"
+md-5 = "0.11.0"
+mimalloc = "0.1.52"
+num-bigint = "0.5.1"
+rand = "0.10.5"
+regex = "1.13.2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0.230", features = ["derive"] }
+sha1 = "0.11.0"
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
+tokio-util = { version = "0.7.20", features = ["codec"] }
+toml = "1.2.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+twilight-cache-inmemory = { version = "0.18", features = ["permission-calculator"] }
+twilight-gateway = { version = "0.18", default-features = false, features = ["rustls-webpki-roots", "twilight-http", "zlib"] }
+twilight-http = { version = "0.18", default-features = false, features = ["rustls-webpki-roots", "decompression"] }
+twilight-model = "0.18"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "warn"
+doc_markdown = "allow"
+missing_errors_doc = "allow"
+
+[dev-dependencies]
+serde_json = "1.0.157"
+twilight-validate = "0.18"
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["test-util", "macros", "rt"] }

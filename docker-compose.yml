@@ -5,6 +5,7 @@ services:
       dockerfile: Dockerfile
     container_name: wowchat
     restart: unless-stopped
+    # command: ["/app/wowchat.toml"]
 
     # Environment variables - Set these values or use a .env file
     environment:
@@ -20,6 +21,10 @@ services:
       - ACHIEVEMENT_ANNOUNCEMENTS_ENABLED=${ACHIEVEMENT_ANNOUNCEMENTS_ENABLED:-1}
       # Post Details! damage meter reports as one styled card instead of line by line (0 = off, 1 = on)
       - DETAILS_REPORTS_ENABLED=${DETAILS_REPORTS_ENABLED:-1}
+      # Post WoW chat through a channel webhook as the character, with its class icon (0 = bot messages)
+      - DISCORD_WEBHOOK_RELAY=${DISCORD_WEBHOOK_RELAY:-1}
+      # Where the class icons are served; empty = the PNGs in this repository on GitHub
+      - CLASS_ICON_BASE_URL=${CLASS_ICON_BASE_URL:-}
       - GUILD_ROLE_SYNC_ENABLED=${GUILD_ROLE_SYNC_ENABLED}
       - GUILD_ROLE_ID=${GUILD_ROLE_ID}
 
@@ -59,9 +64,8 @@ services:
       # Conquest of Azeroth only: put the approved client program (the .exe) into this host folder.
       # WOW_ATTESTATION_DIR sets another host folder, for example an absolute path on the server.
       - ${WOW_ATTESTATION_DIR:-./attestation}:/app/attestation
-      # Optional: Mount custom configuration file
-      # Note: Config is already in the image, only uncomment if you need to override
-      # - ./wowchat.conf:/app/wowchat.conf:ro
+      # Optional: a wowchat.toml for settings beyond the variables above (see README); also uncomment `command` at the top
+      # - ./wowchat.toml:/app/wowchat.toml:ro
       # Optional: Mount logs directory if you want to persist logs
       # - ./logs:/app/logs
 
@@ -70,10 +74,10 @@ services:
       resources:
         limits:
           cpus: "1.0"
-          memory: 512M
+          memory: 64M
         reservations:
           cpus: "0.5"
-          memory: 256M
+          memory: 32M
 
     # Network mode (change if needed)
     network_mode: bridge
