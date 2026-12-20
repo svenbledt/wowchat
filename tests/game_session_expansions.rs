@@ -16,7 +16,8 @@ use wowchat::config::{Config, Expansion};
 use wowchat::crypto::header::{BasicCrypt, HeaderCrypt, MopCrypt, TbcCrypt, WotlkCrypt};
 use wowchat::game::opcodes::{self, Op};
 use wowchat::game::proto::{AuthInput, ParsedChat, for_expansion};
-use wowchat::game::{GameEvent, run_session};
+use wowchat::game::{GameEvent, run_session_with};
+use wowchat::health::Heartbeat;
 use wowchat::realm::RealmSession;
 
 /// What the server says, in order, once the client's auth session has arrived.
@@ -311,13 +312,70 @@ async fn logs_in(e: Expansion, version: &str, script: Script) {
         }
         (in_world, chat)
     });
-    let run = run_session(Arc::clone(&cfg), realm, events_tx, &mut commands_rx, &shutdown);
+    let beat_path = heartbeat_path(&format!("{e:?}"));
+    let mut heartbeat = Heartbeat::new(beat_path.clone());
+    let run = run_session_with(
+        Arc::clone(&cfg),
+        realm,
+        events_tx,
+        &mut commands_rx,
+        &shutdown,
+        &mut heartbeat,
+    );
     let result = tokio::time::timeout(Duration::from_secs(20), run).await;
     assert!(matches!(result, Ok(Ok(()))), "{e:?}: {result:?}");
     let (in_world, chat) = watcher.await.unwrap();
     assert_eq!(in_world.as_deref(), Some("Testbot"), "{e:?}");
     assert_eq!(chat, Some((Some("Somebody".to_owned()), script.text)), "{e:?}");
+    assert!(
+        beat_path.exists(),
+        "{e:?}: in the world, the session beats the health heartbeat"
+    );
     server.abort();
+}
+
+fn heartbeat_path(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("wowchat-session-beat-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("heartbeat");
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+/// A server that drops the bot before it is in the world must not keep the container healthy.
+#[tokio::test]
+async fn no_heartbeat_before_the_world() {
+    let cfg = Arc::new(config("3.3.5"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let script = wotlk();
+    let server = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.unwrap();
+        let mut s = Server {
+            e: Expansion::Wotlk,
+            crypt: Box::new(WotlkCrypt::default()),
+            sock,
+        };
+        s.send(Op::SmsgAuthChallenge, &script.challenge).await;
+        let _ = s.recv_plain().await;
+    });
+    let realm = RealmSession {
+        host: "127.0.0.1".into(),
+        port,
+        realm_name: "r".into(),
+        realm_id: 1,
+        session_key: [7; 40],
+    };
+    let (events_tx, _events_rx) = mpsc::channel(64);
+    let (_commands_tx, mut commands_rx) = mpsc::channel(4);
+    let path = heartbeat_path("not-in-world");
+    let shutdown = CancellationToken::new();
+    let mut heartbeat = Heartbeat::new(path.clone());
+    let run = run_session_with(cfg, realm, events_tx, &mut commands_rx, &shutdown, &mut heartbeat);
+    let result = tokio::time::timeout(Duration::from_secs(20), run).await;
+    assert!(matches!(result, Ok(Err(_))), "{result:?}");
+    assert!(!path.exists(), "auth challenge and EOF are not a live connection");
+    server.await.unwrap();
 }
 
 #[tokio::test]

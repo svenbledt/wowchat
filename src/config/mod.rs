@@ -193,14 +193,19 @@ pub fn load(file: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Result
     let mut root: Table = DEFAULTS
         .parse()
         .map_err(|e: toml::de::Error| ConfigError::Parse(e.to_string()))?;
+    let mut own_channels = false;
     if let Some(path) = file {
         let user: Table = std::fs::read_to_string(path)?
             .parse()
             .map_err(|e: toml::de::Error| ConfigError::Parse(e.to_string()))?;
         check_known(&user, "")?;
+        own_channels = table_at(&user, "chat").is_some_and(|chat| chat.contains_key("channels"));
         merge(&mut root, user);
     }
     for (var, key) in ENV_MAP {
+        if own_channels && key.starts_with("chat.channels.") {
+            continue;
+        }
         if let Some(value) = env(var).map(|v| strip_quotes(&v)).filter(|v| !v.is_empty()) {
             set_path(&mut root, key, Value::String(value));
         }

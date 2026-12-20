@@ -87,6 +87,19 @@ pub async fn run_session(
     commands: &mut mpsc::Receiver<GameCommand>,
     shutdown: &CancellationToken,
 ) -> Result<(), SessionError> {
+    let mut heartbeat = Heartbeat::new(HEARTBEAT_PATH.into());
+    run_session_with(cfg, realm, events, commands, shutdown, &mut heartbeat).await
+}
+
+/// `run_session` beating `heartbeat` for each packet handled while in the world.
+pub async fn run_session_with(
+    cfg: Arc<Config>,
+    realm: RealmSession,
+    events: mpsc::Sender<GameEvent>,
+    commands: &mut mpsc::Receiver<GameCommand>,
+    shutdown: &CancellationToken,
+    heartbeat: &mut Heartbeat,
+) -> Result<(), SessionError> {
     let proto = proto::for_expansion(cfg.wow.expansion);
     let codec = proto.codec().with_expansion(cfg.wow.expansion);
     let Some(mut conn) = connect(&realm, shutdown, codec).await? else {
@@ -103,7 +116,6 @@ pub async fn run_session(
     let mut t = Timers::new(&s.cfg);
     let idle = tokio::time::sleep(READ_IDLE);
     tokio::pin!(idle);
-    let mut heartbeat = Heartbeat::new(HEARTBEAT_PATH.into());
 
     loop {
         tokio::select! {
@@ -113,7 +125,6 @@ pub async fn run_session(
             }
             frame = conn.next() => {
                 idle.as_mut().reset(tokio::time::Instant::now() + READ_IDLE);
-                heartbeat.beat(Instant::now());
                 let packet = match frame {
                     None => return Err(SessionError::Disconnected("Disconnected from server!".into())),
                     Some(p) => p?,
@@ -122,6 +133,9 @@ pub async fn run_session(
                 s.handle(&mut conn, packet).await?;
                 if s.in_world && !was_in_world {
                     t.enter_world();
+                }
+                if s.in_world {
+                    heartbeat.beat(Instant::now());
                 }
             }
             cmd = commands.recv() => match cmd {

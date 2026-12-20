@@ -17,4 +17,4 @@ pub mod warden;
 
 pub use codec::{GameCodec, Packet};
 pub use events::{ChatMessage, GameCommand, GameEvent};
-pub use session::{SessionError, prepare_attestation, run_session};
+pub use session::{SessionError, prepare_attestation, run_session, run_session_with};

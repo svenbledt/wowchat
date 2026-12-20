@@ -62,8 +62,8 @@ To see channel IDs, enable Developer Mode in Discord (User Settings > Advanced).
 ## Run with Docker or Coolify
 
 The image is built from this repository (`Dockerfile`). It is an empty `scratch` image running as
-user 10001, with a health check (`/wowchat --healthcheck` is unhealthy when no game packet has arrived
-for 120 s). On SIGTERM the bot logs out of WoW and exits within 5 seconds.
+user 10001, with a health check: `/wowchat --healthcheck` fails when the bot has not been in the world for
+120 s, and Docker marks the container unhealthy after three failed checks a minute apart. On SIGTERM the bot logs out of WoW and exits within 5 seconds.
 
 ```bash
 # write a .env file next to docker-compose.yml (it lists every variable)
@@ -106,7 +106,9 @@ Environment variables cover the usual setup. For more (custom channel relays, me
 guild event formats, filters), write a `wowchat.toml` and pass its path as the first argument. The
 built-in defaults are in [`src/config/defaults.toml`](src/config/defaults.toml): copy the sections you
 want to change. Values in the file override the defaults, and environment variables override the file. Unknown
-keys are refused at start-up, so a typo does not go unnoticed.
+keys are refused at start-up, so a typo does not go unnoticed. A file with its own
+`[[chat.channels]]` list keeps it as written: `GUILD_CHAT_CHANNEL_ID`, `OFFICER_CHAT_CHANNEL_ID` and
+`SYSTEM_MESSAGES_ENABLED` then no longer change the channels.
 
 With Docker Compose, mount it and pass the path:
 

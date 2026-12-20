@@ -8,7 +8,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 
 use crate::config::Config;
-use crate::game::{GameCommand, GameEvent, SessionError, run_session};
+use crate::game::{GameCommand, GameEvent, SessionError, run_session_with};
+use crate::health::{HEARTBEAT_PATH, Heartbeat};
 use crate::realm::{self, RealmError};
 
 #[derive(Debug, Default)]
@@ -40,6 +41,7 @@ pub async fn supervise(
     shutdown: CancellationToken,
 ) {
     let mut backoff = Backoff::default();
+    let mut heartbeat = Heartbeat::new(HEARTBEAT_PATH.into());
     while !shutdown.is_cancelled() {
         let delay = match tokio::select! {
             () = shutdown.cancelled() => return,
@@ -47,7 +49,14 @@ pub async fn supervise(
         } {
             Ok(session) => {
                 let (inner_tx, mut inner_rx) = mpsc::channel(256);
-                let run = run_session(cfg.clone(), session, inner_tx, &mut commands, &shutdown);
+                let run = run_session_with(
+                    cfg.clone(),
+                    session,
+                    inner_tx,
+                    &mut commands,
+                    &shutdown,
+                    &mut heartbeat,
+                );
                 tokio::pin!(run);
                 let result = loop {
                     tokio::select! {

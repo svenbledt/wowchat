@@ -246,6 +246,27 @@ fn user_file_overrides_defaults_and_env_overrides_file() {
     assert!(c.discord.enable_dot_commands);
 }
 
+/// Scala applied these variables only where its conf named them; a user's own channel list stands.
+#[test]
+fn user_channel_list_is_not_rewritten_by_channel_env_vars() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    writeln!(
+        file,
+        "[[chat.channels]]\ndirection = \"both\"\nwow = {{ type = \"Officer\", format = \"%message\" }}\ndiscord = {{ channel = \"officers\", format = \"%message\" }}\n\
+         [[chat.channels]]\ndirection = \"both\"\nwow = {{ type = \"Guild\", format = \"%message\" }}\ndiscord = {{ channel = \"guildies\", format = \"%message\" }}\n\
+         [[chat.channels]]\ndirection = \"both\"\nwow = {{ type = \"Channel\", channel = \"world\", format = \"%message\" }}\ndiscord = {{ channel = \"world\", format = \"%message\" }}"
+    )
+    .unwrap();
+    let vars = with(&[
+        ("GUILD_CHAT_CHANNEL_ID", "public"),
+        ("OFFICER_CHAT_CHANNEL_ID", "secret"),
+        ("SYSTEM_MESSAGES_ENABLED", "0"),
+    ]);
+    let c = load(Some(file.path()), &env(&vars)).unwrap();
+    let channels: Vec<&str> = c.channels.iter().map(|ch| ch.discord.channel.as_str()).collect();
+    assert_eq!(channels, ["officers", "guildies", "world"]);
+}
+
 #[test]
 fn unknown_key_in_user_file_is_an_error() {
     let mut file = tempfile::NamedTempFile::new().unwrap();

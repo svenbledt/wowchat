@@ -1,6 +1,7 @@
 2026-12-20 - v2.0.0
 * Rewritten in Rust: one static binary in an empty Docker image (about 14 MB, memory limit 64 MB),
-  same environment variables, same /app/attestation mount. Rollback: redeploy the previous master commit.
+  same environment variables, same /app/attestation mount (now read as user 10001: the host folder must
+  be readable by it). Rollback: redeploy the previous master commit.
 + WoW messages are posted through a channel webhook as the character, with its class icon
   (needs Manage Webhooks; DISCORD_WEBHOOK_RELAY=0 posts as the bot).
 + Guild events, /who answers and Details! reports are shown as Components V2 cards.
