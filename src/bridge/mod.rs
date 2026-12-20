@@ -14,10 +14,11 @@ use tracing::{error, info};
 use self::filters::Filters;
 use self::links::LinkResolver;
 use crate::config::{ChatDirection, Config, DiscordChannelConfig, WowChannelConfig};
-use crate::discord::{Directory, DiscordCommand, IncomingMessage};
+use crate::discord::{Directory, DiscordCommand, IncomingMessage, cards};
 use crate::game::chat::{tp, tp_for};
 use crate::game::classes::icon_slug;
-use crate::game::guild::GuildSnapshot;
+use crate::game::data;
+use crate::game::guild::{GuildEventKind, GuildSnapshot};
 use crate::game::{ChatMessage, GameCommand, GameEvent};
 
 const DEFAULT_ICON_BASE: &str =
@@ -91,6 +92,8 @@ pub struct Bridge {
     realm: String,
     in_world: bool,
     guild: Option<Arc<GuildSnapshot>>,
+    /// Notification key → the channels its `channel` setting names.
+    event_channels: HashMap<String, Vec<u64>>,
 }
 
 impl Bridge {
@@ -112,6 +115,7 @@ impl Bridge {
             routes: Routes::default(),
             dir: None,
             guild: None,
+            event_channels: HashMap::new(),
             links,
             filters,
             realm: String::new(),
@@ -120,8 +124,10 @@ impl Bridge {
     }
 
     pub fn on_ready(&mut self, dir: Arc<dyn Directory>) -> Vec<String> {
-        let (routes, unmatched) = Routes::build(&self.cfg, &dir.text_channels());
+        let channels = dir.text_channels();
+        let (routes, unmatched) = Routes::build(&self.cfg, &channels);
         self.routes = routes;
+        self.event_channels = event_channels(&self.cfg, &channels);
         self.dir = Some(dir);
         unmatched
     }
@@ -133,6 +139,8 @@ impl Bridge {
                 self.guild = Some(Arc::clone(snapshot));
                 Vec::new()
             }
+            GameEvent::GuildEvent { kind, strings } => self.guild_event(*kind, strings),
+            GameEvent::Achievement { name, id } => self.achievement(name, *id),
             GameEvent::Connected { realm } => {
                 self.realm.clone_from(realm);
                 Vec::new()
@@ -162,6 +170,71 @@ impl Bridge {
                 vec![presence("Login refused")]
             }
         }
+    }
+
+    fn guild_channels(&self) -> Vec<u64> {
+        self.routes
+            .to_discord
+            .get(&(tp::GUILD, None))
+            .map(|routes| routes.iter().map(|r| r.channel_id).collect())
+            .unwrap_or_default()
+    }
+
+    fn guild_event(&self, kind: GuildEventKind, strings: &[String]) -> Vec<Action> {
+        let key = kind.config_key();
+        let Some(n) = self.cfg.guild.notifications.get(key).filter(|n| n.enabled) else {
+            return Vec::new();
+        };
+        let message = guild_text(kind, strings, &n.format, &text::now_hms());
+        let channels = self
+            .event_channels
+            .get(key)
+            .filter(|c| !c.is_empty())
+            .cloned()
+            .unwrap_or_else(|| self.guild_channels());
+        for channel in &channels {
+            info!("WoW->Discord({channel}) {message}");
+        }
+        let card = cards::event(event_color(kind), &message);
+        channels
+            .into_iter()
+            .map(|channel_id| {
+                Action::Discord(DiscordCommand::Cards {
+                    channel_id,
+                    cards: vec![card.clone()],
+                })
+            })
+            .collect()
+    }
+
+    fn achievement(&self, name: &str, id: u32) -> Vec<Action> {
+        let Some(n) = self
+            .cfg
+            .guild
+            .notifications
+            .get("achievement")
+            .filter(|n| n.enabled)
+        else {
+            return Vec::new();
+        };
+        let id_text = id.to_string();
+        let url = self.links.url("achievement", &id_text);
+        let title = data::achievement_name(id).unwrap_or(&id_text);
+        let message = n
+            .format
+            .replace("%time", &text::now_hms())
+            .replace("%user", name)
+            .replace("%achievement", &format!("[[{title}]]({url})"));
+        let card = cards::achievement(&message, Some(&url));
+        self.guild_channels()
+            .into_iter()
+            .map(|channel_id| {
+                Action::Discord(DiscordCommand::Cards {
+                    channel_id,
+                    cards: vec![card.clone()],
+                })
+            })
+            .collect()
     }
 
     fn wow_to_discord(&self, m: &ChatMessage) -> Vec<Action> {
@@ -304,4 +377,51 @@ impl Bridge {
         }
         actions
     }
+}
+
+/// A guild event's text from its format (`handleGuildEvent`); missing strings read as empty.
+#[must_use]
+pub fn guild_text(kind: GuildEventKind, strings: &[String], format: &str, time: &str) -> String {
+    let s = |i: usize| strings.get(i).map_or("", String::as_str);
+    let out = format.replace("%time", time);
+    match kind {
+        GuildEventKind::Promoted | GuildEventKind::Demoted => out
+            .replace("%user", s(0))
+            .replace("%message", s(0))
+            .replace("%target", s(1))
+            .replace("%rank", s(2)),
+        GuildEventKind::Removed => out
+            .replace("%user", s(1))
+            .replace("%message", s(1))
+            .replace("%target", s(0)),
+        _ => out.replace("%user", s(0)).replace("%message", s(0)),
+    }
+}
+
+fn event_color(kind: GuildEventKind) -> u32 {
+    match kind {
+        GuildEventKind::Joined | GuildEventKind::Online => cards::ONLINE,
+        GuildEventKind::Left | GuildEventKind::Removed | GuildEventKind::Offline => cards::OFFLINE,
+        GuildEventKind::Promoted => cards::GUILD,
+        GuildEventKind::Demoted => 0xE6_7E22,
+        GuildEventKind::Motd => 0xF1_C40F,
+    }
+}
+
+/// Enabled notifications with a `channel` setting → the text channels it names (by name or id).
+fn event_channels(cfg: &Config, channels: &[(u64, String)]) -> HashMap<String, Vec<u64>> {
+    cfg.guild
+        .notifications
+        .iter()
+        .filter(|(_, n)| n.enabled)
+        .filter_map(|(key, n)| {
+            let wanted = n.channel.as_deref()?.trim();
+            let ids = channels
+                .iter()
+                .filter(|(id, name)| name.eq_ignore_ascii_case(wanted) || id.to_string() == wanted)
+                .map(|(id, _)| *id)
+                .collect();
+            Some((key.clone(), ids))
+        })
+        .collect()
 }

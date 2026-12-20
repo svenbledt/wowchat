@@ -175,3 +175,21 @@ pub fn channel_id(name: &str) -> u32 {
         _ => 0x00,
     }
 }
+
+/// A guild achievement line (`CHAT_MSG_GUILD_ACHIEVEMENT`): the earner's guid and the achievement id
+/// that follows the text.
+#[must_use]
+pub fn parse_guild_achievement_wotlk(body: &[u8]) -> Option<(u64, u32)> {
+    let mut r = Reader::new(body);
+    if r.u8()? != tp::GUILD_ACHIEVEMENT {
+        return None;
+    }
+    r.skip(4)?;
+    let guid = r.u64()?;
+    r.skip(4 + 8)?;
+    let len = usize::try_from(r.i32()?).ok()?;
+    r.skip(len)?;
+    r.skip(1)?;
+    let id = r.u32()?;
+    Some((guid, id))
+}

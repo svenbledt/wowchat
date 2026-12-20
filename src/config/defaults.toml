@@ -20,35 +20,35 @@ version = "1.12.1"
 
 [guild.online]
 enabled = false
-format = "`[%user] has come online.`"
+format = "[%user] has come online."
 
 [guild.offline]
 enabled = false
-format = "`[%user] has gone offline.`"
+format = "[%user] has gone offline."
 
 [guild.promoted]
 enabled = true
-format = "`[%user] has promoted [%target] to [%rank].`"
+format = "[%user] has promoted [%target] to [%rank]."
 
 [guild.demoted]
 enabled = true
-format = "`[%user] has demoted [%target] to [%rank].`"
+format = "[%user] has demoted [%target] to [%rank]."
 
 [guild.joined]
 enabled = true
-format = "`[%user] has joined the guild.`"
+format = "[%user] has joined the guild."
 
 [guild.left]
 enabled = true
-format = "`[%user] has left the guild.`"
+format = "[%user] has left the guild."
 
 [guild.removed]
 enabled = true
-format = "`[%target] has been kicked out of the guild by [%user].`"
+format = "[%target] has been kicked out of the guild by [%user]."
 
 [guild.motd]
 enabled = true
-format = "`Guild Message of the Day: %message`"
+format = "Guild Message of the Day: %message"
 
 [guild.achievement]
 enabled = true

@@ -126,3 +126,110 @@ impl GuildState {
         &self.snapshot
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuildEventKind {
+    Promoted,
+    Demoted,
+    Motd,
+    Joined,
+    Left,
+    Removed,
+    Online,
+    Offline,
+}
+
+impl GuildEventKind {
+    #[must_use]
+    pub fn config_key(self) -> &'static str {
+        match self {
+            Self::Promoted => "promoted",
+            Self::Demoted => "demoted",
+            Self::Motd => "motd",
+            Self::Joined => "joined",
+            Self::Left => "left",
+            Self::Removed => "removed",
+            Self::Online => "online",
+            Self::Offline => "offline",
+        }
+    }
+}
+
+/// SMSG_GUILD_EVENT: `u8 event, u8 count, count × cstring`; Cataclysm numbers its events differently.
+#[must_use]
+pub fn parse_guild_event(body: &[u8], cataclysm: bool) -> Option<(GuildEventKind, Vec<String>)> {
+    let mut r = Reader::new(body);
+    let id = r.u8()?;
+    let kind = match (cataclysm, id) {
+        (false, 0x00) | (true, 0x01) => GuildEventKind::Promoted,
+        (false, 0x01) | (true, 0x02) => GuildEventKind::Demoted,
+        (false, 0x02) | (true, 0x03) => GuildEventKind::Motd,
+        (false, 0x03) | (true, 0x04) => GuildEventKind::Joined,
+        (false, 0x04) | (true, 0x05) => GuildEventKind::Left,
+        (false, 0x05) | (true, 0x06) => GuildEventKind::Removed,
+        (false, 0x0C) | (true, 0x10) => GuildEventKind::Online,
+        (false, 0x0D) | (true, 0x11) => GuildEventKind::Offline,
+        _ => return None,
+    };
+    let count = r.u8()?;
+    let strings = (0..count).map(|_| r.cstring()).collect::<Option<Vec<_>>>()?;
+    Some((kind, strings))
+}
+
+/// What the session does about one guild event (`handleGuildEvent`).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct EventOutcome {
+    /// Pass it to the bridge, which posts it if that notification is enabled.
+    pub notify: bool,
+    /// (target, text) of the welcome whisper.
+    pub whisper: Option<(String, String)>,
+    /// (bot level, minimum level) when a welcome whisper was due but the bot is too low.
+    pub whisper_refused: Option<(u32, u32)>,
+    pub refresh: bool,
+}
+
+#[must_use]
+pub fn event_outcome(
+    kind: GuildEventKind,
+    strings: &[String],
+    character: &str,
+    roster: &GuildSnapshot,
+    welcome: Option<&crate::config::WelcomeMessageConfig>,
+) -> EventOutcome {
+    if strings.iter().all(|s| s.trim().is_empty()) {
+        return EventOutcome::default();
+    }
+    if kind != GuildEventKind::Motd && strings.first().is_some_and(|s| s.eq_ignore_ascii_case(character)) {
+        return EventOutcome::default();
+    }
+    let mut out = EventOutcome {
+        notify: true,
+        refresh: true,
+        ..EventOutcome::default()
+    };
+    if kind == GuildEventKind::Joined
+        && let Some(w) = welcome.filter(|w| w.enabled)
+        && let Some(name) = strings.first()
+    {
+        let level = roster
+            .members
+            .values()
+            .find(|m| m.name.eq_ignore_ascii_case(character))
+            .map_or(0, |m| u32::from(m.level));
+        if level >= w.min_level {
+            out.whisper = Some((name.clone(), w.message.replace("%user", name)));
+        } else {
+            out.whisper_refused = Some((level, w.min_level));
+        }
+    }
+    out
+}
+
+/// The hourly announcement's text: `\\`, `\'` and `\"` unescaped in that order.
+#[must_use]
+pub fn hourly_text(message: &str) -> String {
+    message
+        .replace("\\\\", "\\")
+        .replace("\\'", "'")
+        .replace("\\\"", "\"")
+}

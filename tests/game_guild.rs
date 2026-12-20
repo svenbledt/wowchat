@@ -128,3 +128,125 @@ fn snapshot_carries_query_and_roster() {
     assert_eq!(snap.motd.as_deref(), Some("motd"));
     assert_eq!(snap.ranks.len(), 1);
 }
+
+use guild::{GuildEventKind, GuildMember};
+
+#[test]
+fn guild_event_parse() {
+    let mut b = vec![0x03, 1];
+    cstr(&mut b, "Faust");
+    assert_eq!(
+        guild::parse_guild_event(&b, false),
+        Some((GuildEventKind::Joined, vec!["Faust".to_owned()]))
+    );
+    assert_eq!(
+        guild::parse_guild_event(&[0x0C, 1, b'A', 0], false).map(|e| e.0),
+        Some(GuildEventKind::Online)
+    );
+    assert_eq!(
+        guild::parse_guild_event(&[0x10, 1, b'A', 0], true).map(|e| e.0),
+        Some(GuildEventKind::Online)
+    );
+    assert_eq!(guild::parse_guild_event(&[0x09, 0], false), None);
+    assert_eq!(GuildEventKind::Removed.config_key(), "removed");
+}
+
+fn joined(name: &str) -> Vec<String> {
+    vec![name.to_owned()]
+}
+
+#[test]
+fn own_and_empty_events_are_ignored() {
+    let snap = guild::GuildSnapshot::default();
+    let o = guild::event_outcome(GuildEventKind::Joined, &joined("BOTCHAR"), "Botchar", &snap, None);
+    assert!(!o.notify && !o.refresh);
+    let o = guild::event_outcome(GuildEventKind::Motd, &joined("Botchar"), "Botchar", &snap, None);
+    assert!(
+        o.notify && o.refresh,
+        "the MOTD names its setter, who may be the bot"
+    );
+    let o = guild::event_outcome(GuildEventKind::Left, &[" ".to_owned()], "Botchar", &snap, None);
+    assert!(!o.notify && !o.refresh);
+    let o = guild::event_outcome(GuildEventKind::Left, &joined("Faust"), "Botchar", &snap, None);
+    assert!(o.notify && o.refresh && o.whisper.is_none());
+}
+
+fn roster_with_bot(level: u8) -> guild::GuildSnapshot {
+    let mut snap = guild::GuildSnapshot::default();
+    snap.members.insert(
+        1,
+        GuildMember {
+            name: "Botchar".into(),
+            online: true,
+            class: 8,
+            level,
+            zone: 1,
+            last_logoff_days: 0.0,
+            public_note: String::new(),
+            officer_note: String::new(),
+        },
+    );
+    snap
+}
+
+#[test]
+fn welcome_whisper_needs_bot_level() {
+    let welcome = wowchat::config::WelcomeMessageConfig {
+        enabled: true,
+        message: "Welcome, %user!".into(),
+        min_level: 10,
+    };
+    let low = guild::event_outcome(
+        GuildEventKind::Joined,
+        &joined("Faust"),
+        "Botchar",
+        &roster_with_bot(9),
+        Some(&welcome),
+    );
+    assert_eq!(low.whisper, None);
+    assert_eq!(low.whisper_refused, Some((9, 10)));
+    let ok = guild::event_outcome(
+        GuildEventKind::Joined,
+        &joined("Faust"),
+        "Botchar",
+        &roster_with_bot(10),
+        Some(&welcome),
+    );
+    assert_eq!(
+        ok.whisper,
+        Some(("Faust".to_owned(), "Welcome, Faust!".to_owned()))
+    );
+    let off = wowchat::config::WelcomeMessageConfig {
+        enabled: false,
+        ..welcome
+    };
+    let none = guild::event_outcome(
+        GuildEventKind::Joined,
+        &joined("Faust"),
+        "Botchar",
+        &roster_with_bot(80),
+        Some(&off),
+    );
+    assert_eq!((none.whisper, none.whisper_refused), (None, None));
+}
+
+#[test]
+fn hourly_text_unescapes() {
+    assert_eq!(guild::hourly_text(r#"it\'s \"here\" \\o/"#), r#"it's "here" \o/"#);
+}
+
+#[test]
+fn achievement_chat_carries_the_id() {
+    let mut b = vec![chat::tp::GUILD_ACHIEVEMENT];
+    b.extend_from_slice(&0i32.to_le_bytes());
+    b.extend_from_slice(&0x42u64.to_le_bytes());
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&0x42u64.to_le_bytes());
+    b.extend_from_slice(&3i32.to_le_bytes());
+    b.extend_from_slice(b"%s\0");
+    b.push(0);
+    b.extend_from_slice(&1234u32.to_le_bytes());
+    assert_eq!(chat::parse_guild_achievement_wotlk(&b), Some((0x42, 1234)));
+    b[0] = chat::tp::GUILD;
+    assert_eq!(chat::parse_guild_achievement_wotlk(&b), None);
+}

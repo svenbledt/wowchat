@@ -33,6 +33,7 @@ const KEEP_ALIVE_FIRST: Duration = Duration::from_secs(15);
 const KEEP_ALIVE_EVERY: Duration = Duration::from_secs(30);
 const ROSTER_EVERY: Duration = Duration::from_secs(61);
 const NAME_CACHE_MAX: usize = 10_000;
+const HOURLY_EVERY: Duration = Duration::from_secs(3600);
 /// Timers that only start once in world wait here until then.
 const PARKED: Duration = Duration::from_hours(8760);
 const AUTH_OK: u8 = 0x0C;
@@ -99,40 +100,14 @@ pub async fn run_session(
         })
         .await;
 
-    let mut s = Session {
-        cfg,
-        realm,
-        events,
-        self_guid: 0,
-        lang: 7,
-        guild_guid: 0,
-        in_world: false,
-        received_char_enum: false,
-        names: HashMap::new(),
-        guild: GuildState::default(),
-        queue: NameQueue::default(),
-        warden: None,
-        attestation_warned: false,
-        connected_at: Instant::now(),
-    };
-    let start = tokio::time::Instant::now();
-    let mut ping = interval_at(start + PING_EVERY, PING_EVERY);
-    let mut keep_alive = interval_at(start + PARKED, KEEP_ALIVE_EVERY);
-    let mut roster = interval_at(start + PARKED, ROSTER_EVERY);
-    for t in [&mut ping, &mut keep_alive, &mut roster] {
-        t.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    }
-    let mut ping_id: u32 = 0;
+    let mut s = Session::new(cfg, realm, events);
+    let mut t = Timers::new(&s.cfg);
     let idle = tokio::time::sleep(READ_IDLE);
     tokio::pin!(idle);
 
     loop {
         tokio::select! {
-            () = shutdown.cancelled() => {
-                send(&mut conn, op::CMSG_LOGOUT_REQUEST, Bytes::new()).await?;
-                info!("logged out");
-                return Ok(());
-            }
+            () = shutdown.cancelled() => return s.logout(&mut conn).await,
             () = &mut idle => {
                 return Err(SessionError::Disconnected("Network state for reader marked as idle!".into()));
             }
@@ -145,34 +120,69 @@ pub async fn run_session(
                 let was_in_world = s.in_world;
                 s.handle(&mut conn, packet).await?;
                 if s.in_world && !was_in_world {
-                    let now = tokio::time::Instant::now();
-                    keep_alive.reset_at(now + KEEP_ALIVE_FIRST);
-                    roster.reset_at(now + ROSTER_EVERY);
+                    t.enter_world();
                 }
             }
             cmd = commands.recv() => match cmd {
-                Some(GameCommand::SendChat { tp, text, target }) => {
-                    send(&mut conn, op::CMSG_MESSAGECHAT, chat::build_chat(tp, s.lang, &text, target.as_deref())).await?;
-                }
-                Some(GameCommand::Logout) | None => {
-                    send(&mut conn, op::CMSG_LOGOUT_REQUEST, Bytes::new()).await?;
-                    info!("logged out");
-                    return Ok(());
-                }
+                Some(GameCommand::Logout) | None => return s.logout(&mut conn).await,
+                Some(cmd) => s.command(&mut conn, cmd).await?,
             },
-            _ = ping.tick() => {
+            _ = t.ping.tick() => {
                 let mut b = BytesMut::with_capacity(8);
-                b.put_u32_le(ping_id);
+                b.put_u32_le(t.ping_id);
                 b.put_u32_le(90 + rand::random_range(0..50));
                 send(&mut conn, op::CMSG_PING, b.freeze()).await?;
-                ping_id = ping_id.wrapping_add(1);
+                t.ping_id = t.ping_id.wrapping_add(1);
             }
-            _ = keep_alive.tick() => send(&mut conn, op::CMSG_KEEP_ALIVE, Bytes::new()).await?,
-            _ = roster.tick() => {
+            _ = t.keep_alive.tick() => send(&mut conn, op::CMSG_KEEP_ALIVE, Bytes::new()).await?,
+            _ = t.hourly.tick() => s.hourly(&mut conn, t.hourly_message.as_deref()).await?,
+            _ = t.roster.tick() => {
                 if s.guild.request_roster(Instant::now()) {
                     send(&mut conn, op::CMSG_GUILD_ROSTER, Bytes::new()).await?;
                 }
             }
+        }
+    }
+}
+
+/// The session's timers; the in-world ones wait parked until `enter_world`.
+struct Timers {
+    ping: tokio::time::Interval,
+    ping_id: u32,
+    keep_alive: tokio::time::Interval,
+    roster: tokio::time::Interval,
+    hourly: tokio::time::Interval,
+    hourly_message: Option<String>,
+}
+
+impl Timers {
+    fn new(cfg: &Config) -> Self {
+        let start = tokio::time::Instant::now();
+        let mut t = Self {
+            ping: interval_at(start + PING_EVERY, PING_EVERY),
+            ping_id: 0,
+            keep_alive: interval_at(start + PARKED, KEEP_ALIVE_EVERY),
+            roster: interval_at(start + PARKED, ROSTER_EVERY),
+            hourly: interval_at(start + PARKED, HOURLY_EVERY),
+            hourly_message: cfg
+                .guild
+                .hourly_announcement
+                .as_ref()
+                .filter(|h| h.enabled)
+                .map(|h| guild::hourly_text(&h.message)),
+        };
+        for i in [&mut t.ping, &mut t.keep_alive, &mut t.roster, &mut t.hourly] {
+            i.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        }
+        t
+    }
+
+    fn enter_world(&mut self) {
+        let now = tokio::time::Instant::now();
+        self.keep_alive.reset_at(now + KEEP_ALIVE_FIRST);
+        self.roster.reset_at(now + ROSTER_EVERY);
+        if self.hourly_message.is_some() {
+            self.hourly.reset_at(now);
         }
     }
 }
@@ -230,6 +240,55 @@ fn attestation_build(cfg: &Config) -> Option<&'static Build> {
 }
 
 impl Session {
+    fn new(cfg: Arc<Config>, realm: RealmSession, events: mpsc::Sender<GameEvent>) -> Self {
+        Self {
+            cfg,
+            realm,
+            events,
+            self_guid: 0,
+            lang: 7,
+            guild_guid: 0,
+            in_world: false,
+            received_char_enum: false,
+            names: HashMap::new(),
+            guild: GuildState::default(),
+            queue: NameQueue::default(),
+            warden: None,
+            attestation_warned: false,
+            connected_at: Instant::now(),
+        }
+    }
+
+    async fn logout(&self, conn: &mut Conn) -> Result<(), SessionError> {
+        send(conn, op::CMSG_LOGOUT_REQUEST, Bytes::new()).await?;
+        info!("logged out");
+        Ok(())
+    }
+
+    async fn command(&mut self, conn: &mut Conn, cmd: GameCommand) -> Result<(), SessionError> {
+        match cmd {
+            GameCommand::SendChat { tp, text, target } => {
+                let body = chat::build_chat(tp, self.lang, &text, target.as_deref());
+                send(conn, op::CMSG_MESSAGECHAT, body).await
+            }
+            GameCommand::Logout => self.logout(conn).await,
+        }
+    }
+
+    async fn hourly(&self, conn: &mut Conn, message: Option<&str>) -> Result<(), SessionError> {
+        let Some(text) = message.filter(|_| self.in_world && self.guild_guid != 0) else {
+            return Ok(());
+        };
+        send(
+            conn,
+            op::CMSG_MESSAGECHAT,
+            chat::build_chat(tp::GUILD, self.lang, text, None),
+        )
+        .await?;
+        tracing::debug!("Sent hourly announcement: {text}");
+        Ok(())
+    }
+
     fn wants(&self, t: u8, channel: Option<&str>) -> bool {
         self.cfg.channels.iter().any(|c| {
             c.direction != ChatDirection::DiscordToWow
@@ -274,6 +333,7 @@ impl Session {
                 }
                 Ok(())
             }
+            op::SMSG_GUILD_EVENT => self.guild_event(conn, &p.body).await,
             op::SMSG_INVALIDATE_PLAYER => {
                 if let Some(guid) = Reader::new(&p.body).u64() {
                     self.names.remove(&guid);
@@ -442,7 +502,54 @@ impl Session {
         Ok(())
     }
 
+    async fn guild_event(&mut self, conn: &mut Conn, body: &[u8]) -> Result<(), SessionError> {
+        let Some((kind, strings)) = guild::parse_guild_event(body, false) else {
+            return Ok(());
+        };
+        let cfg = Arc::clone(&self.cfg);
+        let outcome = guild::event_outcome(
+            kind,
+            &strings,
+            &cfg.wow.character,
+            self.guild.snapshot(),
+            cfg.guild.welcome_message.as_ref(),
+        );
+        if let (Some(name), Some((level, min))) = (strings.first(), outcome.whisper_refused) {
+            warn!(
+                "Cannot send welcome whisper to {name}: Bot level is {level}, minimum level {min} is required for whispers"
+            );
+        }
+        if outcome.notify {
+            self.emit(GameEvent::GuildEvent { kind, strings }).await;
+        }
+        if let Some((target, text)) = outcome.whisper {
+            send(
+                conn,
+                op::CMSG_MESSAGECHAT,
+                chat::build_chat(tp::WHISPER, self.lang, &text, Some(&target)),
+            )
+            .await?;
+            info!("Sent welcome whisper to {target}: {text}");
+        }
+        if outcome.refresh {
+            self.guild.stamp_request(Instant::now());
+            send(conn, op::CMSG_GUILD_ROSTER, Bytes::new()).await?;
+        }
+        Ok(())
+    }
+
     async fn chat(&mut self, conn: &mut Conn, id: u16, body: &[u8]) -> Result<(), SessionError> {
+        if let Some((guid, achievement)) = chat::parse_guild_achievement_wotlk(body) {
+            let earner = self.guild.snapshot().members.get(&guid).map(|m| m.name.clone());
+            if let Some(name) = earner {
+                self.emit(GameEvent::Achievement {
+                    name,
+                    id: achievement,
+                })
+                .await;
+            }
+            return Ok(());
+        }
         let wants = |t: u8, c: Option<&str>| self.wants(t, c);
         let Some(mut m) = chat::parse_chat_wotlk(id, body, self.self_guid, &wants) else {
             return Ok(());

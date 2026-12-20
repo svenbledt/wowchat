@@ -147,6 +147,7 @@ fn account_upper_cased_ascii_only() {
 }
 
 #[test]
+/// Scala's defaults without the surrounding backticks: a code span inside a card looks wrong (spec).
 fn notification_defaults_match_scala() {
     let c = load(None, &env(BASE)).unwrap();
     let n = &c.guild.notifications;
@@ -154,7 +155,7 @@ fn notification_defaults_match_scala() {
     assert!(n["promoted"].enabled);
     assert_eq!(
         n["removed"].format,
-        "`[%target] has been kicked out of the guild by [%user].`"
+        "[%target] has been kicked out of the guild by [%user]."
     );
     assert!(n["achievement"].enabled);
     let c = load(None, &env(&with(&[("ACHIEVEMENT_ANNOUNCEMENTS_ENABLED", "0")]))).unwrap();

@@ -77,7 +77,8 @@ impl LinkResolver {
         }
     }
 
-    fn url(&self, kind: &str, id: &str) -> String {
+    #[must_use]
+    pub fn url(&self, kind: &str, id: &str) -> String {
         self.templates
             .get(kind)
             .map_or_else(|| format!("{}?{kind}={id}", self.site), |t| t.replace("{id}", id))

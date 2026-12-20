@@ -353,3 +353,131 @@ fn presence_follows_the_game() {
         ))]
     );
 }
+
+use wowchat::game::guild::{GuildEventKind, GuildSnapshot};
+
+fn guild_event(kind: GuildEventKind, strings: &[&str]) -> GameEvent {
+    GameEvent::GuildEvent {
+        kind,
+        strings: strings.iter().map(|s| (*s).to_owned()).collect(),
+    }
+}
+
+fn card_texts(actions: &[Action]) -> Vec<(u64, String)> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Discord(DiscordCommand::Cards { channel_id, cards }) => Some((*channel_id, cards)),
+            _ => None,
+        })
+        .flat_map(|(id, cards)| {
+            cards.iter().map(move |c| {
+                let v = serde_json::to_value(c).unwrap_or_default();
+                (
+                    id,
+                    v["components"][0]["content"].as_str().unwrap_or("").to_owned(),
+                )
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn guild_text_replacements() {
+    use wowchat::bridge::guild_text;
+    assert_eq!(
+        guild_text(
+            GuildEventKind::Promoted,
+            &["A".into(), "B".into(), "Officer".into()],
+            "[%user] has promoted [%target] to [%rank].",
+            "12:00:00"
+        ),
+        "[A] has promoted [B] to [Officer]."
+    );
+    assert_eq!(
+        guild_text(
+            GuildEventKind::Removed,
+            &["Kicked".into(), "Kicker".into()],
+            "[%target] kicked by [%user] at %time",
+            "12:00:00"
+        ),
+        "[Kicked] kicked by [Kicker] at 12:00:00"
+    );
+    assert_eq!(
+        guild_text(GuildEventKind::Promoted, &["A".into()], "%target|%rank", "t"),
+        "|"
+    );
+}
+
+#[test]
+fn event_posts_a_card_to_the_guild_routes() {
+    let mut bridge = ready_bridge(config(&[]));
+    let actions = bridge.on_game(&guild_event(GuildEventKind::Joined, &["Faust"]));
+    assert_eq!(
+        card_texts(&actions),
+        [(10, "[Faust] has joined the guild.".to_owned())]
+    );
+    assert_eq!(
+        bridge.on_game(&guild_event(GuildEventKind::Online, &["Faust"])),
+        Vec::<Action>::new(),
+        "online is off by default"
+    );
+}
+
+#[test]
+fn event_goes_to_its_own_channel_when_set() {
+    let mut cfg = config(&[]);
+    if let Some(n) = cfg.guild.notifications.get_mut("joined") {
+        n.channel = Some("officers".into());
+    }
+    let mut bridge = ready_bridge(cfg);
+    let actions = bridge.on_game(&guild_event(GuildEventKind::Joined, &["Faust"]));
+    assert_eq!(card_texts(&actions).first().map(|t| t.0), Some(11));
+}
+
+#[test]
+fn achievement_card_links_the_achievement() {
+    let mut bridge = ready_bridge(config(&[]));
+    let actions = bridge.on_game(&GameEvent::Achievement {
+        name: "Faust".into(),
+        id: 6,
+    });
+    let texts = card_texts(&actions);
+    assert_eq!(texts.len(), 1);
+    assert_eq!(texts[0].0, 10);
+    assert!(
+        texts[0]
+            .1
+            .starts_with("Faust has earned the achievement [[Level 10]]("),
+        "{}",
+        texts[0].1
+    );
+    let mut off = ready_bridge(config(&[("ACHIEVEMENT_ANNOUNCEMENTS_ENABLED", "0")]));
+    assert_eq!(
+        off.on_game(&GameEvent::Achievement {
+            name: "Faust".into(),
+            id: 6
+        }),
+        Vec::<Action>::new()
+    );
+}
+
+#[test]
+fn snapshot_before_ready_is_applied_later() {
+    let mut bridge = Bridge::new(Arc::new(config(&[])));
+    assert_eq!(
+        bridge.on_game(&GameEvent::Guild(Arc::new(GuildSnapshot::default()))),
+        Vec::<Action>::new()
+    );
+    assert_eq!(
+        bridge.on_game(&guild_event(GuildEventKind::Joined, &["Faust"])),
+        Vec::<Action>::new(),
+        "no routes yet"
+    );
+    let dir: Arc<dyn Directory> = Arc::new(FakeDirectory);
+    bridge.on_ready(dir);
+    assert_eq!(
+        card_texts(&bridge.on_game(&guild_event(GuildEventKind::Joined, &["Faust"]))).len(),
+        1
+    );
+}

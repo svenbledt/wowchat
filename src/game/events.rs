@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::guild::GuildSnapshot;
+use super::guild::{GuildEventKind, GuildSnapshot};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
@@ -27,6 +27,15 @@ pub enum GameEvent {
     Chat(ChatMessage),
     /// After every roster answer.
     Guild(Arc<GuildSnapshot>),
+    /// Already checked: not blank and not the bot's own.
+    GuildEvent {
+        kind: GuildEventKind,
+        strings: Vec<String>,
+    },
+    Achievement {
+        name: String,
+        id: u32,
+    },
     Disconnected {
         reason: String,
     },
