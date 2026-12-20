@@ -2,6 +2,8 @@
 
 pub mod directory;
 pub mod incoming;
+pub mod send;
+pub mod webhooks;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -19,9 +21,9 @@ use twilight_http::Client;
 use twilight_model::gateway::CloseCode;
 use twilight_model::gateway::payload::outgoing::UpdatePresence;
 use twilight_model::gateway::presence::{Activity, ActivityType, Status};
-use twilight_model::id::Id;
 
 pub use self::incoming::IncomingMessage;
+use self::webhooks::{RelayOutcome, WebhookPool};
 
 /// Discord.scala `onShutdown`, word for word.
 const INTENTS_MESSAGE: &str = "Per new Discord rules, you must check the PRESENCE INTENT, SERVER MEMBERS INTENT, and MESSAGE CONTENT INTENT boxes under \"Privileged Gateway Intents\" for this bot in the developer portal. You can find more info at https://discord.com/developers/docs/topics/gateway#privileged-intents";
@@ -90,20 +92,37 @@ pub async fn run_discord(
             )
             .build(),
     );
-    let worker = tokio::spawn(run_commands(Arc::clone(&http), shard.sender(), commands));
-    let result = run_shard(&mut shard, &cache, &events, &directory, &shutdown).await;
+    let (self_id_tx, self_id_rx) = watch::channel(0);
+    let (hooks_tx, hooks_rx) = watch::channel(HashSet::new());
+    let worker = tokio::spawn(run_commands(
+        Arc::clone(&http),
+        shard.sender(),
+        commands,
+        self_id_rx,
+        hooks_tx,
+    ));
+    let links = Links {
+        cache: &cache,
+        events: &events,
+        directory: &directory,
+        self_id: &self_id_tx,
+        own_webhooks: &hooks_rx,
+    };
+    let result = run_shard(&mut shard, &links, &shutdown).await;
     worker.abort();
     result
 }
 
-async fn run_shard(
-    shard: &mut Shard,
-    cache: &Arc<InMemoryCache>,
-    events: &mpsc::Sender<DiscordEvent>,
-    directory: &watch::Sender<Option<Arc<dyn Directory>>>,
-    shutdown: &CancellationToken,
-) -> anyhow::Result<()> {
-    let own_webhooks = HashSet::new();
+/// What the gateway loop shares with the bridge and the command task.
+struct Links<'a> {
+    cache: &'a Arc<InMemoryCache>,
+    events: &'a mpsc::Sender<DiscordEvent>,
+    directory: &'a watch::Sender<Option<Arc<dyn Directory>>>,
+    self_id: &'a watch::Sender<u64>,
+    own_webhooks: &'a watch::Receiver<HashSet<u64>>,
+}
+
+async fn run_shard(shard: &mut Shard, links: &Links<'_>, shutdown: &CancellationToken) -> anyhow::Result<()> {
     let mut self_id = 0;
     let mut pending = HashSet::new();
     let mut ready = false;
@@ -123,11 +142,12 @@ async fn run_shard(
             }
             Some(Ok(event)) => event,
         };
-        cache.update(&event);
+        links.cache.update(&event);
         match event {
             Event::Ready(r) => {
                 info!("Connected to Discord as {}", r.user.name);
                 self_id = r.user.id.get();
+                links.self_id.send_replace(self_id);
                 pending = r.guilds.iter().map(|g| g.id).collect();
                 ready = false;
             }
@@ -135,11 +155,12 @@ async fn run_shard(
                 pending.remove(&g.id());
             }
             Event::MessageCreate(m) if ready => {
-                let dir = directory.borrow().clone();
+                let dir = links.directory.borrow().clone();
+                let hooks = links.own_webhooks.borrow().clone();
                 if let Some(dir) = dir
-                    && let Some(msg) = incoming::to_incoming(&m, self_id, &own_webhooks, dir.as_ref())
+                    && let Some(msg) = incoming::to_incoming(&m, self_id, &hooks, dir.as_ref())
                 {
-                    let _ = events.send(DiscordEvent::Message(msg)).await;
+                    let _ = links.events.send(DiscordEvent::Message(msg)).await;
                 }
             }
             Event::GatewayClose(frame) => {
@@ -155,16 +176,16 @@ async fn run_shard(
                     _ => {}
                 }
                 ready = false;
-                let _ = events.send(DiscordEvent::Disconnected).await;
+                let _ = links.events.send(DiscordEvent::Disconnected).await;
             }
             _ => {}
         }
         if !ready && self_id != 0 && pending.is_empty() {
             ready = true;
             let dir: Arc<dyn Directory> =
-                Arc::new(directory::CacheDirectory::new(Arc::clone(cache), self_id));
-            directory.send_replace(Some(dir));
-            let _ = events.send(DiscordEvent::Ready).await;
+                Arc::new(directory::CacheDirectory::new(Arc::clone(links.cache), self_id));
+            links.directory.send_replace(Some(dir));
+            let _ = links.events.send(DiscordEvent::Ready).await;
         }
     }
 }
@@ -186,27 +207,38 @@ async fn run_commands(
     http: Arc<Client>,
     sender: MessageSender,
     mut commands: mpsc::Receiver<DiscordCommand>,
+    mut self_id: watch::Receiver<u64>,
+    own_webhooks: watch::Sender<HashSet<u64>>,
 ) {
+    let mut pool = WebhookPool::new(*self_id.borrow_and_update());
     while let Some(command) = commands.recv().await {
-        match command {
-            DiscordCommand::Post { channel_id, text }
-            | DiscordCommand::Relay {
-                channel_id,
-                fallback_text: text,
-                ..
-            } => post(&http, channel_id, &text).await,
-            DiscordCommand::Presence(text) => set_presence(&sender, text),
+        if self_id.has_changed().unwrap_or(false) {
+            pool = WebhookPool::new(*self_id.borrow_and_update());
         }
-    }
-}
-
-async fn post(http: &Client, channel_id: u64, text: &str) {
-    let Some(channel) = Id::new_checked(channel_id) else {
-        return;
-    };
-    for part in crate::bridge::text::split_for_discord(text) {
-        if let Err(e) = http.create_message(channel).content(&part).await {
-            error!("Discord post to {channel_id} failed: {e}: {part}");
+        match command {
+            DiscordCommand::Post { channel_id, text } => send::post(&http, channel_id, &text).await,
+            DiscordCommand::Relay {
+                channel_id,
+                username,
+                avatar_url,
+                text,
+                fallback_text,
+            } => {
+                let outcome = pool
+                    .relay(http.as_ref(), channel_id, &username, avatar_url.as_deref(), &text)
+                    .await;
+                own_webhooks.send_if_modified(|ids| {
+                    let changed = ids != pool.own_ids();
+                    if changed {
+                        ids.clone_from(pool.own_ids());
+                    }
+                    changed
+                });
+                if outcome == RelayOutcome::Fallback {
+                    send::post(&http, channel_id, &fallback_text).await;
+                }
+            }
+            DiscordCommand::Presence(text) => set_presence(&sender, text),
         }
     }
 }
