@@ -5,8 +5,10 @@ use common::{field, fixture, hex};
 use tokio_util::codec::{Decoder as _, Encoder as _};
 use wowchat::crypto::header::{BasicCrypt, HeaderCrypt, WotlkCrypt};
 use wowchat::game::auth::auth_session_wotlk;
-use wowchat::game::opcodes::wotlk::{CMSG_AUTH_CHALLENGE, CMSG_PING};
 use wowchat::game::{GameCodec, Packet};
+
+const CMSG_AUTH_CHALLENGE: u16 = 0x01ED;
+const CMSG_PING: u16 = 0x01DC;
 
 #[test]
 fn auth_session_matches_scala() {

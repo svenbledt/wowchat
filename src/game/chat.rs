@@ -6,7 +6,6 @@ use bytes::{BufMut as _, Bytes, BytesMut};
 
 use super::events::ChatMessage;
 use super::opcodes::from_wire;
-use super::opcodes::wotlk::SMSG_GM_MESSAGECHAT;
 use super::reader::Reader;
 use crate::config::{ChatType, Expansion};
 
@@ -55,18 +54,8 @@ pub fn parse_server_message(body: &[u8]) -> Option<String> {
     })
 }
 
-/// `wants(tp, lower-cased channel)`: whether any configured channel relays this to Discord.
-#[must_use]
-pub fn parse_chat_wotlk(
-    id: u16,
-    body: &[u8],
-    self_guid: u64,
-    wants: &dyn Fn(u8, Option<&str>) -> bool,
-) -> Option<ChatMessage> {
-    parse_chat_tbc(body, id == SMSG_GM_MESSAGECHAT, self_guid, wants)
-}
-
 /// TBC and WotLK layout; `gm_header`: WotLK's GM chat carries the GM's name first.
+/// `wants(tp, lower-cased channel)`: whether any configured channel relays this to Discord.
 #[must_use]
 pub fn parse_chat_tbc(
     body: &[u8],

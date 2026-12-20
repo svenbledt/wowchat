@@ -17,9 +17,9 @@ commands. This branch (`rust-rewrite`) is a full Rust rewrite of the Scala bot o
 | Module | Responsibility |
 |---|---|
 | `config` | env vars + optional TOML file → `Config` (same variable names as the Scala bot) |
-| `crypto` | RC4, SRP6, header crypt per expansion, CoA hardware ID trailer, SHA1Randx |
+| `crypto` | RC4, SRP6, header crypt per expansion (Basic, TBC, WotLK, MoP), CoA hardware ID trailer, SHA1Randx |
 | `realm` | realm (logon) server: SRP6 login, realm list → `RealmSession` |
-| `game` | world server: framing codec, auth, character login, chat, guild roster and events, who, Warden, CoA attestation |
+| `game` | world server: framing codec (zlib for Cata/MoP), opcode tables, one `proto::Protocol` per expansion (Vanilla, TBC, WotLK, Cata, MoP: auth, login, chat, guild, who), session, Warden, CoA attestation |
 | `supervisor` | reconnect timing, SIGTERM logout |
 | `bridge` | routes, formatting, links, emoji, tags and filters between WoW chat and Discord; guild events, /who answers, role sync plan, Details! reports |
 | `discord` | twilight gateway + REST, cache directory, channel webhooks, bot messages, Components V2 cards, slash commands, role changes |

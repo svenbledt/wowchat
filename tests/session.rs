@@ -2,7 +2,6 @@ mod common;
 
 use common::{field, fixture, hex};
 use wowchat::game::chat::{self, NameQueue, tp};
-use wowchat::game::opcodes::wotlk::{SMSG_GM_MESSAGECHAT, SMSG_MESSAGECHAT};
 use wowchat::game::warden::{MopWarden, Warden, WardenHandler as _};
 
 const SELF: u64 = 0x99;
@@ -30,7 +29,7 @@ fn all(_: u8, _: Option<&str>) -> bool {
 #[test]
 fn parses_guild_chat_wotlk() {
     let body = chat_body(tp::GUILD, 7, 0x42, None, "hello guild");
-    let m = chat::parse_chat_wotlk(SMSG_MESSAGECHAT, &body, SELF, &all).unwrap();
+    let m = chat::parse_chat_tbc(&body, false, SELF, &all).unwrap();
     assert_eq!(
         (m.tp, m.sender_guid, m.text.as_str(), m.channel),
         (tp::GUILD, 0x42, "hello guild", None)
@@ -42,10 +41,10 @@ fn parses_guild_chat_wotlk() {
 fn parses_custom_channel_and_filters_unwanted() {
     let body = chat_body(tp::CHANNEL, 7, 0x42, Some("WorldChat"), "hi");
     let wants = |t: u8, c: Option<&str>| t == tp::CHANNEL && c == Some("worldchat");
-    let m = chat::parse_chat_wotlk(SMSG_MESSAGECHAT, &body, SELF, &wants).unwrap();
+    let m = chat::parse_chat_tbc(&body, false, SELF, &wants).unwrap();
     assert_eq!(m.channel.as_deref(), Some("WorldChat"));
     let other = chat_body(tp::CHANNEL, 7, 0x42, Some("Trade"), "wts");
-    assert!(chat::parse_chat_wotlk(SMSG_MESSAGECHAT, &other, SELF, &wants).is_none());
+    assert!(chat::parse_chat_tbc(&other, false, SELF, &wants).is_none());
 }
 
 #[test]
@@ -55,38 +54,22 @@ fn gm_chat_skips_the_gm_name() {
     body.extend_from_slice(&5u32.to_le_bytes());
     body.extend_from_slice(b"GmBob\0");
     body.extend_from_slice(&normal[17..]);
-    let m = chat::parse_chat_wotlk(SMSG_GM_MESSAGECHAT, &body, SELF, &all).unwrap();
+    let m = chat::parse_chat_tbc(&body, true, SELF, &all).unwrap();
     assert_eq!(m.text, "gm says");
 }
 
 #[test]
 fn skips_addon_and_own_messages() {
-    assert!(
-        chat::parse_chat_wotlk(
-            SMSG_MESSAGECHAT,
-            &chat_body(tp::GUILD, -1, 0x42, None, "x"),
-            SELF,
-            &all
-        )
-        .is_none()
-    );
-    assert!(
-        chat::parse_chat_wotlk(
-            SMSG_MESSAGECHAT,
-            &chat_body(tp::GUILD, 7, SELF, None, "x"),
-            SELF,
-            &all
-        )
-        .is_none()
-    );
+    assert!(chat::parse_chat_tbc(&chat_body(tp::GUILD, -1, 0x42, None, "x"), false, SELF, &all).is_none());
+    assert!(chat::parse_chat_tbc(&chat_body(tp::GUILD, 7, SELF, None, "x"), false, SELF, &all).is_none());
     let system = chat_body(tp::SYSTEM, 0, SELF, None, "server says");
-    assert!(chat::parse_chat_wotlk(SMSG_MESSAGECHAT, &system, SELF, &all).is_some());
+    assert!(chat::parse_chat_tbc(&system, false, SELF, &all).is_some());
 }
 
 #[test]
 fn truncated_chat_is_ignored() {
     let body = chat_body(tp::GUILD, 7, 0x42, None, "hello");
-    assert!(chat::parse_chat_wotlk(SMSG_MESSAGECHAT, &body[..20], SELF, &all).is_none());
+    assert!(chat::parse_chat_tbc(&body[..20], false, SELF, &all).is_none());
 }
 
 #[test]
@@ -108,13 +91,7 @@ fn parses_packed_guid_name_query() {
 fn name_query_queue_preserves_order() {
     let mut q = NameQueue::default();
     let m = |text: &str| {
-        chat::parse_chat_wotlk(
-            SMSG_MESSAGECHAT,
-            &chat_body(tp::GUILD, 7, 0x42, None, text),
-            SELF,
-            &all,
-        )
-        .unwrap()
+        chat::parse_chat_tbc(&chat_body(tp::GUILD, 7, 0x42, None, text), false, SELF, &all).unwrap()
     };
     assert!(q.push(m("one")), "first message for a guid asks for the name");
     assert!(!q.push(m("two")), "second waits for the same answer");
