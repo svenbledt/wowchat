@@ -42,10 +42,8 @@ unsafe_code = "forbid"
 pedantic = { level = "warn", priority = -1 }
 unwrap_used = "deny"
 expect_used = "warn"
-module_name_repetitions = "allow"
 doc_markdown = "allow"
 missing_errors_doc = "allow"
-missing_panics_doc = "allow"
 
 [dev-dependencies]
 serde_json = "1.0.157"

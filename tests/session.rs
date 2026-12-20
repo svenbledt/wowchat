@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 mod common;
 
 use common::{field, fixture, hex};
@@ -19,7 +17,7 @@ fn chat_body(tp: u8, lang: i32, guid: u64, channel: Option<&str>, text: &str) ->
         b.push(0);
     }
     b.extend_from_slice(&guid.to_le_bytes());
-    b.extend_from_slice(&i32::try_from(text.len() + 1).unwrap().to_le_bytes());
+    b.extend_from_slice(&i32::try_from(text.len() + 1).unwrap_or(i32::MAX).to_le_bytes());
     b.extend_from_slice(text.as_bytes());
     b.extend_from_slice(&[0, 0]);
     b

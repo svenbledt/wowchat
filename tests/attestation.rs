@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use wowchat::game::attestation::{self, CHALLENGE_SIZE};
 
 const IMAGE_BASE: u32 = 0x0040_0000;
@@ -39,7 +37,7 @@ fn tiny_pe(code_flags: u32) -> Vec<u8> {
     section(&mut f, sec, 0x1000, 0x200, code_flags);
     section(&mut f, sec + 40, 0x2000, 0x400, 0x4000_0040);
     for (i, b) in f[0x200..0x400].iter_mut().enumerate() {
-        *b = u8::try_from(i % 251).unwrap();
+        *b = u8::try_from(i % 251).unwrap_or(0);
     }
     f[0x210..0x214].copy_from_slice(&(IMAGE_BASE + 0x1050).to_le_bytes());
     f[0x400..0x404].copy_from_slice(&0x1000u32.to_le_bytes());

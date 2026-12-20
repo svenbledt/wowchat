@@ -68,7 +68,7 @@ impl SrpClient {
     }
 
     /// `b`, `g`, `n` and `salt` are in wire order (little endian), as the realm server sends them.
-    #[allow(clippy::many_single_char_names)]
+    #[expect(clippy::many_single_char_names, reason = "SRP6 names: a, b, g, n, s, u, x")]
     pub fn step1(
         &mut self,
         account: &[u8],

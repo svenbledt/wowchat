@@ -36,7 +36,7 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools, reason = "one flag per env switch")]
 pub struct DiscordConfig {
     pub token: String,
     pub enable_dot_commands: bool,

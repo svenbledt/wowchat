@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use bytes::BytesMut;
 use tokio_util::codec::Decoder as _;
 use wowchat::config::{Config, Expansion, load};
@@ -17,10 +15,12 @@ fn config(version: &str, account: &str) -> Config {
         ("WOW_REALM", "Frostmourne"),
         ("WOW_VERSION", version),
     ];
-    load(None, &|k| {
+    match load(None, &|k| {
         vars.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned())
-    })
-    .unwrap()
+    }) {
+        Ok(c) => c,
+        Err(e) => panic!("{e}"),
+    }
 }
 
 #[test]

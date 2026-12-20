@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 mod common;
 
 use bytes::{Bytes, BytesMut};
@@ -34,13 +32,13 @@ fn server_side(key: &[u8]) -> WotlkCrypt {
 
 /// What a WotLK server sends: header encrypted with the server-to-client stream.
 fn server_frame(server: &mut ServerRc4, id: u16, body: &[u8]) -> Vec<u8> {
-    let size = u32::try_from(body.len() + 2).unwrap();
+    let size = u32::try_from(body.len() + 2).unwrap_or(u32::MAX);
     let id = id.to_le_bytes();
     let mut header = if size > 0x7FFF {
         let s = (size | 0x80_0000).to_be_bytes();
         vec![s[1], s[2], s[3], id[0], id[1]]
     } else {
-        let s = u16::try_from(size).unwrap().to_be_bytes();
+        let s = u16::try_from(size).unwrap_or(u16::MAX).to_be_bytes();
         vec![s[0], s[1], id[0], id[1]]
     };
     server.0.apply(&mut header);

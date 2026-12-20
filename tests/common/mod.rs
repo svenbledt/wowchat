@@ -1,5 +1,5 @@
 //! Helpers shared by the integration tests.
-#![allow(dead_code, clippy::unwrap_used, clippy::format_collect)]
+#![allow(dead_code, clippy::unwrap_used)]
 
 use serde_json::Value;
 
@@ -16,7 +16,11 @@ pub fn unhex(s: &str) -> Vec<u8> {
 }
 
 pub fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    use std::fmt::Write as _;
+    b.iter().fold(String::new(), |mut out, x| {
+        let _ = write!(out, "{x:02x}");
+        out
+    })
 }
 
 pub fn field(v: &Value, key: &str) -> Vec<u8> {
