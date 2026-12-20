@@ -3,6 +3,7 @@
 pub mod bridge;
 pub mod config;
 pub mod crypto;
+pub mod discord;
 pub mod game;
 pub mod realm;
 pub mod supervisor;

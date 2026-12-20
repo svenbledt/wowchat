@@ -21,6 +21,7 @@ mimalloc = "0.1.52"
 num-bigint = "0.5.1"
 rand = "0.10.5"
 regex = "1.13.2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.230", features = ["derive"] }
 sha1 = "0.11.0"
 sha2 = "0.11.3"
@@ -30,6 +31,10 @@ tokio-util = { version = "0.7.20", features = ["codec"] }
 toml = "1.2.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+twilight-cache-inmemory = { version = "0.18", features = ["permission-calculator"] }
+twilight-gateway = { version = "0.18", default-features = false, features = ["rustls-webpki-roots", "twilight-http", "zlib"] }
+twilight-http = { version = "0.18", default-features = false, features = ["rustls-webpki-roots", "decompression"] }
+twilight-model = "0.18"
 
 [profile.release]
 opt-level = 3
