@@ -31,7 +31,7 @@
 - No `unwrap()`/`expect()` outside tests and `main` start-up. Errors go through `thiserror` in modules and `anyhow` at the top.
 - Comments state only the non-obvious why, at most 2 consecutive comment lines.
 - Builds and tests run directly in the shell (no visible windows). `pwsh tools/check.ps1` is the gate before every commit that ends a task.
-- **Live tests use only a separate test bot application posting into private test channels**, configured in a git-ignored `.env.test`. Never use the production `DISCORD_TOKEN` or production channel IDs from `.env`. In-game, use the test account (officer); the production game bot must be stopped while the test account is logged in only if both share an account (they don't).
+- **Live tests use only a separate test bot application posting into private test channels**, configured in a git-ignored `.env.test`. Never use the production `DISCORD_TOKEN` or production channel IDs from `.env`. If `.env.test` keeps the production WoW account, the production bot must be stopped first (two clients on one account kick each other off).
 - Relayed chat never pings `@everyone`, `@here` or roles: allowed mentions on every message the bot or its webhooks post are users only.
 - A message that cannot be delivered (Discord not ready, HTTP error, WoW not in world) is logged at `error` with its text. It is never dropped silently.
 - Strict order: posts to Discord are executed one at a time, in arrival order.
@@ -214,7 +214,7 @@
   - `author_name` is the effective name: nick, else global name, else username.
   - `text` is the content-display form.
   - `reply_to` is the referenced message's author name when that message came from one of our webhooks (Task 6 sets the webhook ids).
-- `pub enum DiscordCommand { Post { channel_id: u64, text: String }, Relay { channel_id: u64, username: String, avatar_url: Option<String>, text: String }, Presence(String) }`.
+- `pub enum DiscordCommand { Post { channel_id: u64, text: String }, Relay { channel_id: u64, username: String, avatar_url: Option<String>, text: String, fallback_text: String }, Presence(String) }`.
 - `pub trait Directory: Send + Sync`, which `discord::directory::CacheDirectory` implements over `Arc<InMemoryCache>`:
   - `fn text_channels(&self) -> Vec<(u64, String)>`
   - `fn channel_members(&self, channel_id: u64) -> (Vec<(String, u64)>, Vec<(String, u64)>)`: display names and usernames of members who can view the channel, the bot itself left out. Without a permission calculator: all guild members, as a `Ruling:`.
@@ -230,13 +230,13 @@
 - `pub fn incoming::content_display(raw: &str, dir: &dyn Directory, guild_members: impl Fn(u64) -> Option<String>) -> String`:
   - `<@id>`/`<@!id>` → `@name`, `<@&id>` → `@role`, `<#id>` → `#channel`, `<a:n:id>`/`<:n:id>` → `:n:`.
   - Unknown ids stay as they are.
-- `pub async fn run_discord(token: String, events: mpsc::Sender<DiscordEvent>, commands: mpsc::Receiver<DiscordCommand>, shutdown: CancellationToken) -> anyhow::Result<()>`:
+- `pub async fn run_discord(token: String, events: mpsc::Sender<DiscordEvent>, commands: mpsc::Receiver<DiscordCommand>, directory: watch::Sender<Option<Arc<dyn Directory>>>, shutdown: CancellationToken) -> anyhow::Result<()>`:
   - One shard, with intents `GUILDS | GUILD_MEMBERS | GUILD_MESSAGES | MESSAGE_CONTENT | GUILD_EXPRESSIONS`.
   - The cache holds guilds, channels, members, roles and emojis only.
   - Close code 4014 logs the Scala privileged-intents message (`Discord.scala:419`), 4004 logs "Discord token is invalid", and both return `Err` (`main` exits 1, as Scala `sys.exit(1)`).
   - Commands are executed sequentially. `Presence` sets a custom-status activity.
   - On shutdown the shard closes with a normal close frame and the function returns.
-  - The directory is published through a `tokio::sync::watch::Sender<Option<Arc<dyn Directory>>>` passed in by `main` (signature: add `directory: watch::Sender<…>`).
+  - The directory is published through `directory` once the guilds are cached; the bridge reads it on `Ready`.
 
 - [ ] **Step 1: Write the failing tests** with JSON fixtures (a guild text-channel message, a reply, a webhook message, a bot-self message, a thread message):
   - `to_incoming` keeps only the plain and the reply message.
@@ -255,7 +255,7 @@
 - Test: `tests/discord_webhooks.rs`
 
 **Interfaces:**
-- `#[async_trait]`-free trait (native async fn in traits, edition 2024): `pub trait WebhookApi { async fn list(&self, channel: u64) -> Result<Vec<Hook>, ApiError>; async fn create(&self, channel: u64, name: &str) -> Result<Hook, ApiError>; async fn execute(&self, hook: &Hook, username: &str, avatar_url: Option<&str>, text: &str) -> Result<(), ApiError>; }`
+- A trait using native async fn (edition 2024, no `async_trait`): `pub trait WebhookApi { async fn list(&self, channel: u64) -> Result<Vec<Hook>, ApiError>; async fn create(&self, channel: u64, name: &str) -> Result<Hook, ApiError>; async fn execute(&self, hook: &Hook, username: &str, avatar_url: Option<&str>, text: &str) -> Result<(), ApiError>; }`
   - `Hook { id: u64, token: String, owner_id: Option<u64> }`.
   - `ApiError { Forbidden, NotFound, Other(String) }`.
   - Implemented for `twilight_http::Client`; a fake implements it in the tests.
@@ -275,7 +275,7 @@
   - `relay_mentions_are_users_only`: the serialized `AllowedMentions` is `{"parse":["users"]}` (check against twilight's serde output).
 - [ ] **Step 2: Run** `cargo test --test discord_webhooks`. Expected: FAIL.
 - [ ] **Step 3: Implement.** The command loop turns `Relay` into `pool.relay(...)`; on `Fallback` it posts `fallback_text` as a bot message.
-  - `Relay` gains `fallback_text: String`, built by the bridge with the configured format (Spec 2).
+  - `fallback_text` is built by the bridge with the configured format (Spec 2).
 - [ ] **Step 4: Run** the test. Expected: PASS. Then run `pwsh tools/check.ps1`. Expected: `EXIT 0`.
 - [ ] **Step 5: Commit** "Relay through channel webhooks with fallback to bot messages".
 
