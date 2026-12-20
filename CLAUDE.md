@@ -26,11 +26,11 @@ Update this table when a module lands or changes responsibility.
 
 ## Common commands
 
-Run every build and test through the visible-window helper, so the user can watch it:
+Run builds and tests directly in the shell; redirect long output to a file and read its tail.
 
 | Task | Command |
 |---|---|
-| Any command, visible + logged | `pwsh tools/run-visible.ps1 -Name <log> -Command "<cmd1> && <cmd2>" -Wait` |
+| Optional: watchable window + log | `pwsh tools/run-visible.ps1 -Name <log> -Command "<cmd>" -Wait` (log in `logs/<log>.log`, last line `EXIT <code>`) |
 | Format check | `cargo fmt --check` |
 | Lint | `cargo clippy --all-targets -- -D warnings` |
 | Test | `cargo test` |
@@ -38,7 +38,6 @@ Run every build and test through the visible-window helper, so the user can watc
 | Docker image | `docker build -t wowchat-rs .` |
 | **All checks before a push** | `pwsh tools/check.ps1` (add `-Docker` to include the image build) |
 
-The log lands in `logs/<log>.log`; its last line is `EXIT <code>`.
 There is **no hosted CI** (GitHub Actions minutes are reserved for other projects): never add a
 workflow under `.github/`; `tools/check.ps1` is the gate.
 
