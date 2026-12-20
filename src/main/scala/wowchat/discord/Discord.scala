@@ -201,9 +201,29 @@ class Discord(discordConnectionCallback: CommonConnectionCallback) extends Liste
     }
   }
 
+  private val detailsReports = new DetailsReportCollector(sendDetailsReport)
+
+  private def sendDetailsReport(key: DetailsReportKey, report: DetailsReport): Unit = {
+    Global.wowToDiscord.get((key.wowType, key.wowChannel)).foreach(_.foreach {
+      case (channel, channelConfig) =>
+        val plain = DetailsReports.toPlainText(report)
+        val filter = shouldFilter(channelConfig.filters, plain)
+        logger.info(s"${if (filter) "FILTERED " else ""}WoW->Discord(${channel.getName}) Details! report by ${report.sender}:\n$plain")
+        if (!filter) {
+          Discord.sendComponents(channel, DetailsReports.render(report))
+        }
+    })
+  }
+
   def sendMessageFromWow(from: Option[String], message: String, wowType: Byte, wowChannel: Option[String]): Unit = {
     Global.wowToDiscord.get((wowType, wowChannel.map(_.toLowerCase))).foreach(discordChannels => {
       val parsedLinks = messageResolver.resolveEmojis(messageResolver.stripColorCoding(messageResolver.resolveLinks(message)))
+
+      // Details! reports arrive one line per message: collect them and post one card when the sender is done
+      if (Global.config.discord.enableDetailsReports && from.exists(sender =>
+        detailsReports.offer(DetailsReportKey(wowType, wowChannel.map(_.toLowerCase), sender), parsedLinks))) {
+        return
+      }
 
       discordChannels.foreach {
         case (channel, channelConfig) =>

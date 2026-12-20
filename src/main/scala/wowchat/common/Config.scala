@@ -12,7 +12,7 @@ import scala.collection.JavaConverters._
 import scala.reflect.runtime.universe.{TypeTag, typeOf}
 
 case class WowChatConfig(discord: DiscordConfig, wow: Wow, guildConfig: GuildConfig, channels: Seq[ChannelConfig], filters: Option[FiltersConfig])
-case class DiscordConfig(token: String, enableDotCommands: Boolean, dotCommandsWhitelist: Set[String], enableCommandsChannels: Set[String], enableTagFailedNotifications: Boolean, itemDatabase: Option[String], linkUrls: Map[String, String] = Map.empty)
+case class DiscordConfig(token: String, enableDotCommands: Boolean, dotCommandsWhitelist: Set[String], enableCommandsChannels: Set[String], enableTagFailedNotifications: Boolean, itemDatabase: Option[String], linkUrls: Map[String, String] = Map.empty, enableDetailsReports: Boolean = true)
 case class Wow(locale: String, platform: Platform.Value, realmBuild: Option[Int], gameBuild: Option[Int], realmlist: RealmListConfig, account: Array[Byte], password: String, character: String, enableServerMotd: Boolean, hardwareId: Option[String], attestationBuild: Option[String])
 case class RealmListConfig(name: String, host: String, port: Int)
 case class GuildConfig(notificationConfigs: Map[String, GuildNotificationConfig], roleSyncConfig: Option[GuildRoleSyncConfig], welcomeMessage: Option[WelcomeMessageConfig], hourlyAnnouncement: Option[HourlyAnnouncementConfig])
@@ -62,7 +62,8 @@ object WowChatConfig extends GamePackets {
           .getOrElse(new util.ArrayList[String]()).asScala.map(_.toLowerCase).toSet,
         getOpt[Boolean](discordConf, "enable_tag_failed_notifications").getOrElse(true),
         getOpt[String](discordConf, "item_database").map(stripQuotes),
-        parseLinkUrls(getConfigOpt(discordConf, "link_urls"))
+        parseLinkUrls(getConfigOpt(discordConf, "link_urls")),
+        getOpt[Boolean](discordConf, "enable_details_reports").getOrElse(true)
       ),
       Wow(
         getOpt[String](wowConf, "locale").getOrElse("enUS"),
