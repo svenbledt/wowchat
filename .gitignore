@@ -10,3 +10,4 @@ attestation/
 
 # Per-plan agent scratch (ledgers, briefs)
 .superpowers/
+/tools/extract-icons/target

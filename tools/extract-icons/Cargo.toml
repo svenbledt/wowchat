@@ -1,0 +1,14 @@
+[package]
+name = "extract-icons"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Not part of the main build: a one-off tool, run by hand.
+[workspace]
+
+[dependencies]
+wow-mpq = "0.8"
+wow-blp = "0.8"
+image = { version = "0.25", default-features = false, features = ["png"] }
+anyhow = "1"

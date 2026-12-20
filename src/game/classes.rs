@@ -45,3 +45,47 @@ pub fn class_name(class: u8, expansion: Expansion, coa: bool) -> &'static str {
         _ => "Unknown",
     }
 }
+
+/// Icon file stem under `assets/class-icons/`: the class's internal name from ChrClasses.dbc,
+/// which for several CoA classes differs from the display name (Felsworn is `demonhunter`).
+#[must_use]
+pub fn icon_slug(class: u8, expansion: Expansion, coa: bool) -> Option<&'static str> {
+    const COA_SLUGS: [&str; 21] = [
+        "barbarian",
+        "witchdoctor",
+        "demonhunter",
+        "witchhunter",
+        "stormbringer",
+        "fleshwarden",
+        "guardian",
+        "monk",
+        "sonofarugal",
+        "ranger",
+        "chronomancer",
+        "necromancer",
+        "pyromancer",
+        "cultist",
+        "starcaller",
+        "suncleric",
+        "tinker",
+        "prophet",
+        "reaper",
+        "wildwalker",
+        "spiritmage",
+    ];
+    Some(match class {
+        1 => "warrior",
+        2 => "paladin",
+        3 => "hunter",
+        4 => "rogue",
+        5 => "priest",
+        6 => "deathknight",
+        7 => "shaman",
+        8 => "mage",
+        9 => "warlock",
+        10 if expansion == Expansion::Mop => "monk",
+        11 => "druid",
+        12..=32 if coa => COA_SLUGS[usize::from(class - 12)],
+        _ => return None,
+    })
+}
