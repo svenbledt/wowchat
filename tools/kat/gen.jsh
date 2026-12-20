@@ -65,14 +65,16 @@ String crypt(String kind, GameHeaderCrypt c, byte[] key, Random r) {
     return "{\"session_key\":" + q(hex(key)) + ",\"encrypt_in\":" + arr(ei) + ",\"encrypt_out\":" + arr(eo)
         + ",\"decrypt_in\":" + arr(di) + ",\"decrypt_out\":" + arr(dout) + "}";
 }
-List<String> basic = new ArrayList<>(), tbc = new ArrayList<>(), wotlk = new ArrayList<>();
+List<String> basic = new ArrayList<>(), tbc = new ArrayList<>(), wotlk = new ArrayList<>(), mop = new ArrayList<>();
 for (int i = 0; i < 2; i++) {
     byte[] key = bytes(new Random(3000 + i), 40);
     basic.add(crypt("basic", new GameHeaderCrypt(), key, new Random(3100 + i)));
     tbc.add(crypt("tbc", new GameHeaderCryptTBC(), key, new Random(3200 + i)));
     wotlk.add(crypt("wotlk", new GameHeaderCryptWotLK(), key, new Random(3300 + i)));
+    mop.add(crypt("mop", new GameHeaderCryptMoP(), key, new Random(3400 + i)));
 }
-write("header_crypt", "{\"basic\":" + arr(basic) + ",\"tbc\":" + arr(tbc) + ",\"wotlk\":" + arr(wotlk) + "}");
+write("header_crypt", "{\"basic\":" + arr(basic) + ",\"tbc\":" + arr(tbc) + ",\"wotlk\":" + arr(wotlk)
+    + ",\"mop\":" + arr(mop) + "}");
 
 // ---- CoA hardware ID trailer
 List<String> hwid = new ArrayList<>();
@@ -143,5 +145,40 @@ for (byte[] plain : new byte[][]{moduleUse, cheat, cheatNul, hashReq}) {
     steps.add("{\"plain\":" + q(hex(plain)) + ",\"encrypted\":" + q(hex(enc)) + ",\"id\":" + res._1() + ",\"reply\":" + replyHex + "}");
 }
 write("warden", "[{\"session_key\":" + q(hex(wardenKey)) + ",\"steps\":" + arr(steps) + "}]");
+
+// ---- Warden MoP: same steps, 32-byte module name; each server body is `u32 LE length` + RC4 bytes
+byte[] wardenKeyMop = bytes(new Random(6300), 40);
+SHA1Randx serverSideMop = new SHA1Randx(wardenKeyMop);
+serverSideMop.generate(16);
+RC4 serverCryptMop = new RC4(serverSideMop.generate(16));
+WardenHandlerMoP18414 wardenMop = new WardenHandlerMoP18414(wardenKeyMop);
+List<String> stepsMop = new ArrayList<>();
+byte[] moduleUseMop = new byte[1 + 32 + 16 + 4]; moduleUseMop[0] = 0x00;
+System.arraycopy(bytes(new Random(6400), 48), 0, moduleUseMop, 1, 48);
+moduleUseMop[49] = 0x10; moduleUseMop[50] = 0x27;
+byte[] hashReqMop = new byte[17]; hashReqMop[0] = 0x05; System.arraycopy(bytes(new Random(6500), 16), 0, hashReqMop, 1, 16);
+for (byte[] plain : new byte[][]{moduleUseMop, cheat, cheatNul, hashReqMop}) {
+    byte[] enc = serverCryptMop.cryptToByteArray(plain);
+    ByteBuf body = Unpooled.buffer(); body.writeIntLE(enc.length); body.writeBytes(enc);
+    byte[] bodyBytes = ByteBufUtil.getBytes(body);
+    scala.Tuple2 res = wardenMop.handle(new wowchat.common.Packet(0x0C0A, Unpooled.wrappedBuffer(bodyBytes)));
+    scala.Option reply = (scala.Option) res._2();
+    String replyHex = reply.isDefined() ? q(hex(ByteBufUtil.getBytes((ByteBuf) reply.get()))) : "null";
+    stepsMop.add("{\"plain\":" + q(hex(plain)) + ",\"encrypted\":" + q(hex(bodyBytes)) + ",\"id\":" + res._1() + ",\"reply\":" + replyHex + "}");
+}
+write("warden_mop", "[{\"session_key\":" + q(hex(wardenKeyMop)) + ",\"steps\":" + arr(stepsMop) + "}]");
+
+// ---- World packets per expansion. The Scala bot fixes its expansion once per JVM (lazy vals in
+// WowChatConfig and ChatEvents), so each expansion runs in its own jshell: gen_expansion.jsh.
+for (String exp : new String[]{"vanilla", "tbc", "cata", "mop"}) {
+    Path log = Paths.get("target/kat/gen-" + exp + ".log");
+    Process child = new ProcessBuilder(Paths.get(System.getProperty("java.home"), "bin", "jshell").toString(),
+        "-J-Duser.language=en", "-R-Duser.language=en", "-R-Dkat.exp=" + exp, "--class-path", "target/kat/wowchat.jar", "tools/kat/gen_expansion.jsh")
+        .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+    int code = child.waitFor();
+    String out = Files.readString(log);
+    System.out.println(out.lines().filter(l -> l.startsWith("wrote ") || l.startsWith("KAT ") || l.startsWith("Error") || l.contains("Exception")).collect(java.util.stream.Collectors.joining("\n")));
+    System.out.println("expansion " + exp + ": exit " + code);
+}
 
 /exit
