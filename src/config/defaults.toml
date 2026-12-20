@@ -1,0 +1,91 @@
+# Built-in defaults: master's wowchat.conf translated to TOML. Environment variables override
+# these keys through ENV_MAP in env.rs; a user file (wowchat.toml) overrides them too.
+
+[discord]
+enable_dot_commands = false
+dot_commands_whitelist = []
+enable_commands_channels = []
+enable_tag_failed_notifications = true
+enable_details_reports = true
+webhook_relay = true
+class_icon_base_url = "https://raw.githubusercontent.com/svenbledt/wowchat/master/assets/class-icons/"
+
+[discord.link_urls]
+
+[wow]
+platform = "Mac"
+locale = "enUS"
+enable_server_motd = true
+version = "1.12.1"
+
+[guild.online]
+enabled = false
+format = "`[%user] has come online.`"
+
+[guild.offline]
+enabled = false
+format = "`[%user] has gone offline.`"
+
+[guild.promoted]
+enabled = true
+format = "`[%user] has promoted [%target] to [%rank].`"
+
+[guild.demoted]
+enabled = true
+format = "`[%user] has demoted [%target] to [%rank].`"
+
+[guild.joined]
+enabled = true
+format = "`[%user] has joined the guild.`"
+
+[guild.left]
+enabled = true
+format = "`[%user] has left the guild.`"
+
+[guild.removed]
+enabled = true
+format = "`[%target] has been kicked out of the guild by [%user].`"
+
+[guild.motd]
+enabled = true
+format = "`Guild Message of the Day: %message`"
+
+[guild.achievement]
+enabled = true
+format = "%user has earned the achievement %achievement!"
+
+[guild.welcome_message]
+enabled = false
+message = "Welcome to the guild, %user! We're glad to have you join us."
+min_level = 10
+
+[guild.role_sync]
+enabled = false
+pattern = '(?:^|(?<=\s))@?([a-zA-Z0-9_.]{2,80})(?=$|\s)'
+
+[guild.hourly_announcement]
+enabled = false
+message = "Please don't forget to join our discord. The invite link you can find here https://discord.gg/blablabla"
+
+[[chat.channels]]
+direction = "both"
+wow = { type = "Guild", format = "[%user]: %message" }
+discord = { channel = "", format = "[%user]: %message" }
+
+[[chat.channels]]
+direction = "both"
+wow = { type = "Officer", format = "[%user]: %message" }
+discord = { channel = "", format = "[%user]: %message" }
+
+[[chat.channels]]
+enabled = false
+direction = "wow_to_discord"
+wow = { type = "System" }
+discord = { channel = "", format = "[SYSTEM]: %message" }
+
+[filters]
+enabled = true
+patterns = [
+    '.*(?i)(?=.*g.?ld)(?=.*level)(?=.*item).*$',
+    '.*(?=.*>>)(?=.*<<).*$',
+]
