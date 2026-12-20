@@ -17,6 +17,7 @@ use crate::config::{ChatDirection, Config, DiscordChannelConfig, WowChannelConfi
 use crate::discord::{Directory, DiscordCommand, IncomingMessage};
 use crate::game::chat::{tp, tp_for};
 use crate::game::classes::icon_slug;
+use crate::game::guild::GuildSnapshot;
 use crate::game::{ChatMessage, GameCommand, GameEvent};
 
 const DEFAULT_ICON_BASE: &str =
@@ -89,6 +90,7 @@ pub struct Bridge {
     filters: Filters,
     realm: String,
     in_world: bool,
+    guild: Option<Arc<GuildSnapshot>>,
 }
 
 impl Bridge {
@@ -109,6 +111,7 @@ impl Bridge {
             cfg,
             routes: Routes::default(),
             dir: None,
+            guild: None,
             links,
             filters,
             realm: String::new(),
@@ -126,6 +129,10 @@ impl Bridge {
     pub fn on_game(&mut self, e: &GameEvent) -> Vec<Action> {
         let presence = |s: &str| Action::Discord(DiscordCommand::Presence(s.to_owned()));
         match e {
+            GameEvent::Guild(snapshot) => {
+                self.guild = Some(Arc::clone(snapshot));
+                Vec::new()
+            }
             GameEvent::Connected { realm } => {
                 self.realm.clone_from(realm);
                 Vec::new()

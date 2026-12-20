@@ -159,3 +159,19 @@ impl NameQueue {
         self.waiting.clear();
     }
 }
+
+/// `ChatChannelIds.getId` for TBC/WotLK: well-known channels join by id (by their first word),
+/// custom ones by name.
+#[must_use]
+pub fn channel_id(name: &str) -> u32 {
+    let first = name.split(' ').next().unwrap_or("").to_lowercase();
+    match first.as_str() {
+        "general" => 0x01,
+        "trade" => 0x02,
+        "localdefense" => 0x16,
+        "worlddefense" => 0x17,
+        "guildrecruitment" => 0x19,
+        "lookingforgroup" => 0x1A,
+        _ => 0x00,
+    }
+}

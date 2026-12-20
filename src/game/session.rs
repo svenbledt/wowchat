@@ -16,6 +16,7 @@ use tracing::{error, info, warn};
 use super::attestation::{self, Build};
 use super::chat::{self, NameQueue, tp};
 use super::events::{ChatMessage, GameCommand, GameEvent};
+use super::guild::{self, GuildState};
 use super::opcodes::wotlk as op;
 use super::reader::Reader;
 use super::warden::{self, Warden};
@@ -31,6 +32,7 @@ const PING_EVERY: Duration = Duration::from_secs(30);
 const KEEP_ALIVE_FIRST: Duration = Duration::from_secs(15);
 const KEEP_ALIVE_EVERY: Duration = Duration::from_secs(30);
 const ROSTER_EVERY: Duration = Duration::from_secs(61);
+const NAME_CACHE_MAX: usize = 10_000;
 /// Timers that only start once in world wait here until then.
 const PARKED: Duration = Duration::from_hours(8760);
 const AUTH_OK: u8 = 0x0C;
@@ -66,6 +68,7 @@ struct Session {
     in_world: bool,
     received_char_enum: bool,
     names: HashMap<u64, (String, u8)>,
+    guild: GuildState,
     queue: NameQueue,
     warden: Option<Warden>,
     attestation_warned: bool,
@@ -86,21 +89,9 @@ pub async fn run_session(
             cfg.wow.expansion
         )));
     }
-    info!(
-        "Connecting to game server {} ({}:{})",
-        realm.realm_name, realm.host, realm.port
-    );
-    let connect = timeout(
-        CONNECT_TIMEOUT,
-        TcpStream::connect((realm.host.as_str(), realm.port)),
-    );
-    let stream = tokio::select! {
-        () = shutdown.cancelled() => return Ok(()),
-        r = connect => r,
-    }
-    .map_err(|_| SessionError::Disconnected("Failed to connect to game server! timed out".into()))??;
-    stream.set_nodelay(true)?;
-    let mut conn = Framed::new(stream, GameCodec::new(Box::new(WotlkCrypt::default()), true));
+    let Some(mut conn) = connect(&realm, shutdown).await? else {
+        return Ok(());
+    };
     info!("Connected! Authenticating...");
     let _ = events
         .send(GameEvent::Connected {
@@ -118,6 +109,7 @@ pub async fn run_session(
         in_world: false,
         received_char_enum: false,
         names: HashMap::new(),
+        guild: GuildState::default(),
         queue: NameQueue::default(),
         warden: None,
         attestation_warned: false,
@@ -176,27 +168,40 @@ pub async fn run_session(
                 ping_id = ping_id.wrapping_add(1);
             }
             _ = keep_alive.tick() => send(&mut conn, op::CMSG_KEEP_ALIVE, Bytes::new()).await?,
-            _ = roster.tick() => send(&mut conn, op::CMSG_GUILD_ROSTER, Bytes::new()).await?,
+            _ = roster.tick() => {
+                if s.guild.request_roster(Instant::now()) {
+                    send(&mut conn, op::CMSG_GUILD_ROSTER, Bytes::new()).await?;
+                }
+            }
         }
     }
+}
+
+/// `None` when shutdown came first.
+async fn connect(realm: &RealmSession, shutdown: &CancellationToken) -> Result<Option<Conn>, SessionError> {
+    info!(
+        "Connecting to game server {} ({}:{})",
+        realm.realm_name, realm.host, realm.port
+    );
+    let connect = timeout(
+        CONNECT_TIMEOUT,
+        TcpStream::connect((realm.host.as_str(), realm.port)),
+    );
+    let stream = tokio::select! {
+        () = shutdown.cancelled() => return Ok(None),
+        r = connect => r,
+    }
+    .map_err(|_| SessionError::Disconnected("Failed to connect to game server! timed out".into()))??;
+    stream.set_nodelay(true)?;
+    Ok(Some(Framed::new(
+        stream,
+        GameCodec::new(Box::new(WotlkCrypt::default()), true),
+    )))
 }
 
 async fn send(conn: &mut Conn, id: u16, body: Bytes) -> Result<(), SessionError> {
     conn.send(Packet { id, body }).await?;
     Ok(())
-}
-
-/// `ChatChannelIds.getId` for TBC/WotLK: well-known channels join by id, custom ones by name.
-fn channel_id(name: &str) -> u32 {
-    match name.to_lowercase().as_str() {
-        "general" => 0x01,
-        "trade" => 0x02,
-        "localdefense" => 0x16,
-        "worlddefense" => 0x17,
-        "guildrecruitment" => 0x19,
-        "lookingforgroup" => 0x1A,
-        _ => 0x00,
-    }
 }
 
 /// `Races.getLanguage`: Horde races speak Orcish, the rest Common.
@@ -249,7 +254,23 @@ impl Session {
                     for m in self.queue.resolve(guid, &name, class) {
                         self.emit(GameEvent::Chat(m)).await;
                     }
+                    if self.names.len() >= NAME_CACHE_MAX {
+                        self.names.clear();
+                    }
                     self.names.insert(guid, (name, class));
+                }
+                Ok(())
+            }
+            op::SMSG_GUILD_QUERY => {
+                if let Some((name, ranks)) = guild::parse_guild_query_wotlk(&p.body) {
+                    self.guild.on_query(name, ranks);
+                }
+                Ok(())
+            }
+            op::SMSG_GUILD_ROSTER => {
+                if let Some((motd, members)) = guild::parse_roster_tbc(&p.body) {
+                    let snapshot = self.guild.on_roster(motd, members);
+                    self.emit(GameEvent::Guild(snapshot)).await;
                 }
                 Ok(())
             }
@@ -386,6 +407,13 @@ impl Session {
         })
         .await;
         if self.guild_guid != 0 {
+            send(
+                conn,
+                op::CMSG_GUILD_QUERY,
+                Bytes::copy_from_slice(&self.guild_guid.to_le_bytes()),
+            )
+            .await?;
+            self.guild.stamp_request(Instant::now());
             send(conn, op::CMSG_GUILD_ROSTER, Bytes::new()).await?;
         }
         let channels: Vec<(u32, String)> = self
@@ -398,7 +426,7 @@ impl Session {
                     .wow
                     .id
                     .and_then(|i| u32::try_from(i).ok())
-                    .unwrap_or_else(|| channel_id(&name));
+                    .unwrap_or_else(|| chat::channel_id(&name));
                 Some((id, name))
             })
             .collect();

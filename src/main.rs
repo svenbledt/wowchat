@@ -221,6 +221,7 @@ fn log_event(event: &GameEvent) {
         GameEvent::Chat(m) => {
             tracing::debug!("[{}] {}: {}", m.tp, m.sender.as_deref().unwrap_or("-"), m.text);
         }
+        GameEvent::Guild(g) => tracing::debug!("guild roster: {} members", g.members.len()),
     }
 }
 

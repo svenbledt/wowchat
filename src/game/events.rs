@@ -1,5 +1,9 @@
 //! What the game session reports to the rest of the bridge, and what it accepts from it.
 
+use std::sync::Arc;
+
+use super::guild::GuildSnapshot;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
     pub tp: u8,
@@ -12,7 +16,7 @@ pub struct ChatMessage {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GameEvent {
     Connected {
         realm: String,
@@ -21,6 +25,8 @@ pub enum GameEvent {
         character: String,
     },
     Chat(ChatMessage),
+    /// After every roster answer.
+    Guild(Arc<GuildSnapshot>),
     Disconnected {
         reason: String,
     },
