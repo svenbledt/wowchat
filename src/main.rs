@@ -11,13 +11,21 @@ use tracing_subscriber::EnvFilter;
 use wowchat::bridge::{Action, Bridge};
 use wowchat::discord::{DiscordCommand, DiscordEvent};
 use wowchat::game::{GameCommand, GameEvent};
-use wowchat::{config, discord, game, realm, supervisor};
+use wowchat::{config, discord, game, health, realm, supervisor};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
+        let fresh = health::is_fresh(
+            health::HEARTBEAT_PATH.as_ref(),
+            health::MAX_AGE,
+            std::time::SystemTime::now(),
+        );
+        std::process::exit(i32::from(!fresh));
+    }
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .init();

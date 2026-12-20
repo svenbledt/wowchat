@@ -24,6 +24,7 @@ use super::warden::{self, WardenHandler};
 use super::{GameCodec, Packet};
 use crate::config::{ChatDirection, Config, Expansion, Platform};
 use crate::crypto::hwid;
+use crate::health::{HEARTBEAT_PATH, Heartbeat};
 use crate::realm::RealmSession;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -102,6 +103,7 @@ pub async fn run_session(
     let mut t = Timers::new(&s.cfg);
     let idle = tokio::time::sleep(READ_IDLE);
     tokio::pin!(idle);
+    let mut heartbeat = Heartbeat::new(HEARTBEAT_PATH.into());
 
     loop {
         tokio::select! {
@@ -111,6 +113,7 @@ pub async fn run_session(
             }
             frame = conn.next() => {
                 idle.as_mut().reset(tokio::time::Instant::now() + READ_IDLE);
+                heartbeat.beat(Instant::now());
                 let packet = match frame {
                     None => return Err(SessionError::Disconnected("Disconnected from server!".into())),
                     Some(p) => p?,

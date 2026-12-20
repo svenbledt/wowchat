@@ -15,13 +15,15 @@ RUN cargo build --release --target x86_64-unknown-linux-musl --bin wowchat \
  && cp target/x86_64-unknown-linux-musl/release/wowchat /wowchat
 
 FROM alpine:3.23 AS certs
-RUN apk add --no-cache ca-certificates
+RUN apk add --no-cache ca-certificates && mkdir -p /rootfs/tmp && chmod 1777 /rootfs/tmp
 
 FROM scratch
 COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=certs --chown=10001:10001 --chmod=1777 /rootfs/tmp /tmp
 COPY --from=builder /wowchat /wowchat
 WORKDIR /app
 
 USER 10001:10001
 STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=60s --timeout=5s --start-period=120s --retries=3 CMD ["/wowchat", "--healthcheck"]
 ENTRYPOINT ["/wowchat"]
