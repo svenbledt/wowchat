@@ -86,7 +86,7 @@ pub async fn run_session(
     commands: &mut mpsc::Receiver<GameCommand>,
     shutdown: &CancellationToken,
 ) -> Result<(), SessionError> {
-    if matches!(cfg.wow.expansion, Expansion::Cataclysm | Expansion::Mop) {
+    if cfg.wow.expansion == Expansion::Mop {
         return Err(SessionError::Refused(format!(
             "{:?} is not supported yet",
             cfg.wow.expansion
@@ -333,6 +333,10 @@ impl Session {
     async fn handle(&mut self, conn: &mut Conn, p: Packet) -> Result<(), SessionError> {
         match opcodes::from_id(self.exp, p.id) {
             Some(Op::SmsgAuthChallenge) => self.auth_challenge(conn, &p.body).await,
+            Some(Op::WowConnection) => match self.proto.wow_connection() {
+                Some(reply) => send(conn, Op::WowConnection, reply).await,
+                None => Ok(()),
+            },
             Some(Op::SmsgAuthResponse) => self.auth_response(conn, &p.body).await,
             Some(Op::SmsgCharEnum) => self.char_enum(conn, &p.body).await,
             Some(Op::SmsgLoginVerifyWorld) => self.verify_world(conn).await,

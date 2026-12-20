@@ -106,3 +106,42 @@ pub fn auth_session_base(
     out.put_slice(addon_info);
     out.freeze()
 }
+
+/// GamePacketHandlerCataclysm15595.scala `parseAuthChallenge`: the digest is scattered verbatim.
+#[must_use]
+pub fn auth_session_cata(
+    account: &[u8],
+    build: u16,
+    realm_id: u32,
+    server_seed: u32,
+    client_seed: u32,
+    session_key: &[u8; 40],
+) -> Bytes {
+    let d = sha1(&[
+        account,
+        &[0, 0, 0, 0],
+        &client_seed.to_be_bytes(),
+        &server_seed.to_be_bytes(),
+        session_key,
+    ]);
+    let mut out = BytesMut::with_capacity(80 + account.len() + ADDON_INFO_WOTLK.len());
+    out.put_u16_le(0);
+    out.put_slice(&[0; 9]);
+    out.put_slice(&[d[10], d[18], d[12], d[5]]);
+    out.put_slice(&[0; 8]);
+    out.put_slice(&[d[15], d[9], d[19], d[4], d[7], d[16], d[3]]);
+    out.put_u16_le(build);
+    out.put_u8(d[8]);
+    out.put_u32_le(realm_id);
+    out.put_slice(&[0, d[17], d[6], d[0], d[1], d[11]]);
+    out.put_u32(client_seed);
+    out.put_u8(d[2]);
+    out.put_u32_le(0);
+    out.put_slice(&[d[14], d[13]]);
+    out.put_u32_le(u32::try_from(ADDON_INFO_WOTLK.len()).unwrap_or(0));
+    out.put_slice(&ADDON_INFO_WOTLK);
+    let len = account.len();
+    out.put_slice(&[(len >> 5).to_le_bytes()[0], (len << 3).to_le_bytes()[0]]);
+    out.put_slice(account);
+    out.freeze()
+}

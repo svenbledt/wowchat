@@ -90,3 +90,24 @@ fn character_and_login() {
     assert_eq!(p.join_channel(5, "x").as_ref(), [5, 0, 0, 0, 0, 1, b'x', 0, 0]);
     assert!(p.time_sync());
 }
+
+#[test]
+fn queue_position_matches_scala() {
+    let p = for_expansion(Expansion::Wotlk);
+    let mut long = vec![0x1B];
+    long.extend_from_slice(&[0; 10]);
+    long.extend_from_slice(&9u32.to_le_bytes());
+    assert_eq!(
+        p.auth_result(&long),
+        (Some(0x1B), Some(9)),
+        "14 bytes after the code: skip 10"
+    );
+    let mut short = vec![0x1B];
+    short.extend_from_slice(&5u32.to_le_bytes());
+    short.extend_from_slice(&[0; 9]);
+    assert_eq!(
+        p.auth_result(&short),
+        (Some(0x1B), Some(5)),
+        "13 bytes after the code: no skip"
+    );
+}

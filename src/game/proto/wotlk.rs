@@ -58,8 +58,7 @@ impl Protocol for Wotlk {
         if let Some((guid, id)) = chat::parse_guild_achievement_wotlk(body) {
             return Some(ParsedChat::Achievement { guid, id });
         }
-        let id = opcodes::id(Expansion::Wotlk, op)?;
-        chat::parse_chat_wotlk(id, body, self_guid, wants).map(ParsedChat::Message)
+        chat::parse_chat_tbc(body, op == Op::SmsgGmMessagechat, self_guid, wants).map(ParsedChat::Message)
     }
 
     fn build_chat(&self, tp: u8, lang: i32, text: &str, target: Option<&str>) -> Option<(u16, Bytes)> {

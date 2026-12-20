@@ -58,6 +58,7 @@ fn build_op(name: &str) -> Op {
         "who" => Op::CmsgWho,
         "guild_query" => Op::CmsgGuildQuery,
         "guild_roster" => Op::CmsgGuildRoster,
+        "wow_connection" => Op::WowConnection,
         other => panic!("no build vector kind {other}"),
     }
 }
@@ -90,6 +91,7 @@ pub fn builds(e: Expansion, file: &str) -> usize {
                 "who" => p.who(s(&a["name"])),
                 "guild_query" => p.guild_query(u(&a["guild_guid"]), u(&a["self_guid"])),
                 "guild_roster" => p.guild_roster(),
+                "wow_connection" => p.wow_connection().unwrap(),
                 other => panic!("no build vector kind {other}"),
             };
             (opcodes::id(e, build_op(name)).unwrap(), body)
@@ -301,4 +303,50 @@ pub fn parse_body(file: &str, name: &str, case: &str) -> Vec<u8> {
         .find(|v| v["name"] == name && v["case"] == case)
         .unwrap_or_else(|| panic!("{file}: no {name}/{case}"));
     unhex(s(&v["body"]))
+}
+
+/// One parse vector's result as text, for comparing a cut body with the whole one.
+pub fn parse_debug(e: Expansion, p: &dyn Protocol, v: &Value, body: &[u8]) -> Option<String> {
+    let op = opcodes::from_id(e, u16::try_from(u(&v["opcode"])).unwrap()).unwrap();
+    let snapshot = GuildSnapshot::default();
+    match s(&v["name"]) {
+        "char_enum" => p
+            .find_character(body, &s(&v["input"]["character"]).to_lowercase())
+            .map(|c| format!("{c:?}")),
+        "chat" => chat(e, p, op, v, body).map(|c| format!("{c:?}")),
+        "name_query" => p.parse_name(body).map(|c| format!("{c:?}")),
+        "who" => p.parse_who(body).map(|c| format!("{c:?}")),
+        "guild_query" => p.parse_guild_query(body).map(|c| format!("{c:?}")),
+        "guild_roster" => p.parse_roster(body).map(|c| format!("{c:?}")),
+        "notification" => p.parse_notification(body),
+        "invalidate" => p.parse_invalidate(body).map(|c| format!("{c:?}")),
+        _ => p.parse_guild_event(op, body, &snapshot).map(|c| format!("{c:?}")),
+    }
+}
+
+/// Every parse vector cut short gives `None` or the whole body's answer, never another one.
+pub fn cut_bodies_never_mislead(e: Expansion, file: &str, skip: &[&str]) -> usize {
+    let p = for_expansion(e);
+    let d = fixture(file);
+    let mut cuts = 0;
+    for v in d["parse"].as_array().unwrap() {
+        let Some(body) = v["body"].as_str().map(unhex) else {
+            continue;
+        };
+        if skip.contains(&s(&v["name"])) {
+            continue;
+        }
+        let whole = parse_debug(e, p.as_ref(), v, &body);
+        for n in 0..body.len() {
+            let got = parse_debug(e, p.as_ref(), v, &body[..n]);
+            assert!(
+                got.is_none() || got == whole,
+                "{file} {}/{} cut at {n}: {got:?}",
+                v["name"],
+                v["case"]
+            );
+            cuts += 1;
+        }
+    }
+    cuts
 }

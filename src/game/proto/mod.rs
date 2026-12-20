@@ -12,6 +12,7 @@ use super::reader::Reader;
 use super::warden::WardenHandler;
 use crate::config::Expansion;
 
+pub mod cata;
 pub mod tbc;
 pub mod vanilla;
 pub mod wotlk;
@@ -84,6 +85,10 @@ pub trait Protocol: Send + Sync {
     fn keep_alive(&self) -> bool;
     fn time_sync(&self) -> bool;
     fn codec(&self) -> GameCodec;
+    /// The answer to Cataclysm's WOW_CONNECTION greeting.
+    fn wow_connection(&self) -> Option<Bytes> {
+        None
+    }
     fn warden(&self, session_key: &[u8]) -> Box<dyn WardenHandler>;
 }
 
@@ -92,18 +97,19 @@ pub fn for_expansion(e: Expansion) -> Box<dyn Protocol> {
     match e {
         Expansion::Vanilla => Box::new(vanilla::Vanilla),
         Expansion::Tbc => Box::new(tbc::Tbc),
-        Expansion::Wotlk | Expansion::Cataclysm | Expansion::Mop => Box::new(wotlk::Wotlk),
+        Expansion::Cataclysm => Box::new(cata::Cata),
+        Expansion::Wotlk | Expansion::Mop => Box::new(wotlk::Wotlk),
     }
 }
 
 /// `parseAuthResponse` and the queue position Scala logs for AUTH_WAIT_QUEUE.
-fn auth_result(body: &[u8]) -> (Option<u8>, Option<u32>) {
+pub(super) fn auth_result(body: &[u8]) -> (Option<u8>, Option<u32>) {
     let mut r = Reader::new(body);
     let code = r.u8();
     if code != Some(0x1B) {
         return (code, None);
     }
-    if r.remaining() >= 13 {
+    if r.remaining() >= 14 {
         r.skip(10);
     }
     (code, Some(r.u32().unwrap_or(0)))
@@ -146,7 +152,7 @@ fn join_channel_tbc(id: u32, name: &str) -> Bytes {
 }
 
 /// SMSG_MOTD (TBC and later): a line count, then the lines.
-fn parse_motd(body: &[u8]) -> Vec<String> {
+pub(super) fn parse_motd(body: &[u8]) -> Vec<String> {
     let mut r = Reader::new(body);
     let mut lines = Vec::new();
     for _ in 0..r.u32().unwrap_or(0) {
