@@ -168,3 +168,51 @@ async fn shutdown_during_game_connect_returns_at_once() {
         started.elapsed()
     );
 }
+
+#[tokio::test]
+async fn refused_login_sends_login_refused() {
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+    use wowchat::game::GameEvent;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 256];
+        let _ = sock.read(&mut buf).await;
+        sock.write_all(&[0x00, 0x00, 0x03]).await.unwrap();
+        let _ = sock.read(&mut buf).await;
+    });
+    let realmlist = format!("127.0.0.1:{port}");
+    let vars = [
+        ("DISCORD_TOKEN", "t"),
+        ("WOW_ACCOUNT", "a"),
+        ("WOW_PASSWORD", "p"),
+        ("WOW_CHARACTER", "c"),
+        ("WOW_REALMLIST", realmlist.as_str()),
+        ("WOW_REALM", "r"),
+        ("WOW_VERSION", "3.3.5"),
+    ];
+    let cfg = wowchat::config::load(None, &|k| {
+        vars.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned())
+    })
+    .unwrap();
+    let (events_tx, mut events_rx) = mpsc::channel(16);
+    let (_commands_tx, commands_rx) = mpsc::channel(16);
+    let shutdown = CancellationToken::new();
+    let run = tokio::spawn(wowchat::supervisor::supervise(
+        Arc::new(cfg),
+        events_tx,
+        commands_rx,
+        shutdown.clone(),
+    ));
+    let event = tokio::time::timeout(Duration::from_secs(5), events_rx.recv())
+        .await
+        .unwrap();
+    shutdown.cancel();
+    run.await.unwrap();
+    assert!(matches!(event, Some(GameEvent::LoginRefused { .. })), "{event:?}");
+}

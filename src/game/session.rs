@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval_at, timeout};
 use tokio_util::codec::Framed;
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use super::attestation::{self, Build};
 use super::chat::{self, NameQueue, tp};
@@ -20,7 +20,7 @@ use super::opcodes::wotlk as op;
 use super::reader::Reader;
 use super::warden::{self, Warden};
 use super::{GameCodec, Packet, auth};
-use crate::config::{ChatDirection, ChatType, Config, Expansion, Platform};
+use crate::config::{ChatDirection, Config, Expansion, Platform};
 use crate::crypto::header::WotlkCrypt;
 use crate::crypto::hwid;
 use crate::realm::RealmSession;
@@ -65,7 +65,7 @@ struct Session {
     guild_guid: u32,
     in_world: bool,
     received_char_enum: bool,
-    names: HashMap<u64, String>,
+    names: HashMap<u64, (String, u8)>,
     queue: NameQueue,
     warden: Option<Warden>,
     attestation_warned: bool,
@@ -186,19 +186,6 @@ async fn send(conn: &mut Conn, id: u16, body: Bytes) -> Result<(), SessionError>
     Ok(())
 }
 
-fn tp_of(t: ChatType) -> u8 {
-    match t {
-        ChatType::System => tp::SYSTEM,
-        ChatType::Say => tp::SAY,
-        ChatType::Guild => tp::GUILD,
-        ChatType::Officer => tp::OFFICER,
-        ChatType::Yell => tp::YELL,
-        ChatType::Emote => tp::EMOTE,
-        ChatType::Whisper => tp::WHISPER,
-        ChatType::Channel => tp::CHANNEL,
-    }
-}
-
 /// `ChatChannelIds.getId` for TBC/WotLK: well-known channels join by id, custom ones by name.
 fn channel_id(name: &str) -> u32 {
     match name.to_lowercase().as_str() {
@@ -241,7 +228,7 @@ impl Session {
     fn wants(&self, t: u8, channel: Option<&str>) -> bool {
         self.cfg.channels.iter().any(|c| {
             c.direction != ChatDirection::DiscordToWow
-                && tp_of(c.wow.tp) == t
+                && chat::tp_for(c.wow.tp) == t
                 && c.wow.channel.as_ref().map(|n| n.to_lowercase()).as_deref() == channel
         })
     }
@@ -258,11 +245,11 @@ impl Session {
             op::SMSG_LOGIN_VERIFY_WORLD => self.verify_world(conn).await,
             op::SMSG_MESSAGECHAT | op::SMSG_GM_MESSAGECHAT => self.chat(conn, p.id, &p.body).await,
             op::SMSG_NAME_QUERY => {
-                if let Some((guid, name, _class)) = chat::parse_name_query_wotlk(&p.body) {
-                    for m in self.queue.resolve(guid, &name) {
+                if let Some((guid, name, class)) = chat::parse_name_query_wotlk(&p.body) {
+                    for m in self.queue.resolve(guid, &name, class) {
                         self.emit(GameEvent::Chat(m)).await;
                     }
-                    self.names.insert(guid, name);
+                    self.names.insert(guid, (name, class));
                 }
                 Ok(())
             }
@@ -280,6 +267,22 @@ impl Session {
                         self.emit(GameEvent::Chat(system_message(text))).await;
                     }
                 }
+                Ok(())
+            }
+            op::SMSG_SERVER_MESSAGE => {
+                if let Some(text) = chat::parse_server_message(&p.body) {
+                    self.emit(GameEvent::Chat(system_message(text))).await;
+                }
+                Ok(())
+            }
+            op::SMSG_NOTIFICATION => {
+                if let Some(text) = Reader::new(&p.body).cstring() {
+                    info!("Notification: {text}");
+                }
+                Ok(())
+            }
+            op::SMSG_CHANNEL_NOTIFY => {
+                channel_notify(&p.body);
                 Ok(())
             }
             op::SMSG_TIME_SYNC_REQ => {
@@ -418,8 +421,9 @@ impl Session {
         };
         if m.sender_guid == 0 {
             self.emit(GameEvent::Chat(m)).await;
-        } else if let Some(name) = self.names.get(&m.sender_guid) {
+        } else if let Some((name, class)) = self.names.get(&m.sender_guid) {
             m.sender = Some(name.clone());
+            m.sender_class = Some(*class);
             self.emit(GameEvent::Chat(m)).await;
         } else {
             let guid = m.sender_guid;
@@ -477,12 +481,35 @@ impl Session {
     }
 }
 
+/// SMSG_CHANNEL_NOTIFY: logs the notices Scala logs (`handle_SMSG_CHANNEL_NOTIFY`).
+fn channel_notify(body: &[u8]) {
+    let mut r = Reader::new(body);
+    let (Some(id), Some(name)) = (r.u8(), r.cstring()) else {
+        return;
+    };
+    match id {
+        0x02 => info!("Joined Channel: [{name}]"),
+        0x04 => error!("Wrong password for {name}."),
+        0x11 => error!("[{name}] You do not have permission to speak."),
+        0x13 => error!("[{name}] You are banned from that channel."),
+        0x1A => error!("Wrong alliance for {name}."),
+        0x1B => error!("Invalid channel name"),
+        0x1F => error!(
+            "[{name}] The number of messages that can be sent to this channel is limited, please wait to send another message."
+        ),
+        0x20 => error!("[{name}] You are not in the correct area for this channel."),
+        0x21 => error!("[{name}] You must be queued in looking for group before joining this channel."),
+        _ => {}
+    }
+}
+
 fn system_message(text: String) -> ChatMessage {
     ChatMessage {
         tp: tp::SYSTEM,
         lang: 0,
         sender_guid: 0,
         sender: None,
+        sender_class: None,
         channel: None,
         text,
     }

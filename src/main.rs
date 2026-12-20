@@ -76,6 +76,7 @@ fn log_event(event: &GameEvent) {
         GameEvent::Connected { realm } => tracing::info!("connected to {realm}"),
         GameEvent::InWorld { character } => tracing::info!("in world as {character}"),
         GameEvent::Disconnected { reason } => tracing::info!("disconnected: {reason}"),
+        GameEvent::LoginRefused { reason } => tracing::info!("login refused: {reason}"),
         GameEvent::Chat(m) => tracing::info!(
             "[{}] {}: {}",
             m.channel.as_deref().unwrap_or(chat_name(m.tp)),

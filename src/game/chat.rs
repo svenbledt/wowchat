@@ -7,6 +7,7 @@ use bytes::{BufMut as _, Bytes, BytesMut};
 use super::events::ChatMessage;
 use super::opcodes::wotlk::SMSG_GM_MESSAGECHAT;
 use super::reader::Reader;
+use crate::config::ChatType;
 
 /// Chat types for TBC and later (GamePackets.ChatEvents).
 pub mod tp {
@@ -21,6 +22,36 @@ pub mod tp {
     pub const CHANNEL: u8 = 0x11;
     pub const ACHIEVEMENT: u8 = 0x30;
     pub const GUILD_ACHIEVEMENT: u8 = 0x31;
+}
+
+/// The chat type byte a configured channel type stands for.
+#[must_use]
+pub fn tp_for(t: ChatType) -> u8 {
+    match t {
+        ChatType::System => tp::SYSTEM,
+        ChatType::Say => tp::SAY,
+        ChatType::Guild => tp::GUILD,
+        ChatType::Officer => tp::OFFICER,
+        ChatType::Yell => tp::YELL,
+        ChatType::Emote => tp::EMOTE,
+        ChatType::Whisper => tp::WHISPER,
+        ChatType::Channel => tp::CHANNEL,
+    }
+}
+
+/// SMSG_SERVER_MESSAGE as the text Scala relays (`handle_SMSG_SERVER_MESSAGE`).
+#[must_use]
+pub fn parse_server_message(body: &[u8]) -> Option<String> {
+    let mut r = Reader::new(body);
+    let kind = r.u32()?;
+    let text = r.cstring()?;
+    Some(match kind {
+        1 => format!("Shutdown in {text}"),
+        2 => format!("Restart in {text}"),
+        4 => "Shutdown cancelled.".to_owned(),
+        5 => "Restart cancelled.".to_owned(),
+        _ => text,
+    })
 }
 
 /// `wants(tp, lower-cased channel)`: whether any configured channel relays this to Discord.
@@ -66,6 +97,7 @@ pub fn parse_chat_wotlk(
         lang,
         sender_guid: guid,
         sender: None,
+        sender_class: None,
         channel,
         text,
     })
@@ -114,10 +146,11 @@ impl NameQueue {
         list.len() == 1
     }
 
-    pub fn resolve(&mut self, guid: u64, name: &str) -> Vec<ChatMessage> {
+    pub fn resolve(&mut self, guid: u64, name: &str, class: u8) -> Vec<ChatMessage> {
         let mut out = self.waiting.remove(&guid).unwrap_or_default();
         for m in &mut out {
             m.sender = Some(name.to_owned());
+            m.sender_class = Some(class);
         }
         out
     }

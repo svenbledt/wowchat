@@ -3,6 +3,7 @@
 pub mod attestation;
 pub mod auth;
 pub mod chat;
+pub mod classes;
 mod codec;
 mod events;
 pub mod opcodes;

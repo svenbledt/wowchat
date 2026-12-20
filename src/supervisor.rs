@@ -91,7 +91,7 @@ async fn refused(events: &mpsc::Sender<GameEvent>, backoff: &mut Backoff, reason
         "{reason}. The server refused the login for a reason a retry rarely fixes. Trying again in {} seconds...",
         delay.as_secs()
     );
-    let _ = events.send(GameEvent::Disconnected { reason }).await;
+    let _ = events.send(GameEvent::LoginRefused { reason }).await;
     delay
 }
 

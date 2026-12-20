@@ -7,16 +7,27 @@ pub struct ChatMessage {
     pub sender_guid: u64,
     /// Filled once the name is known; messages wait in the name queue until then.
     pub sender: Option<String>,
+    pub sender_class: Option<u8>,
     pub channel: Option<String>,
     pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GameEvent {
-    Connected { realm: String },
-    InWorld { character: String },
+    Connected {
+        realm: String,
+    },
+    InWorld {
+        character: String,
+    },
     Chat(ChatMessage),
-    Disconnected { reason: String },
+    Disconnected {
+        reason: String,
+    },
+    /// The realm or world server refused the login for a reason a quick retry rarely fixes.
+    LoginRefused {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

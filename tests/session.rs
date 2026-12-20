@@ -118,13 +118,17 @@ fn name_query_queue_preserves_order() {
     };
     assert!(q.push(m("one")), "first message for a guid asks for the name");
     assert!(!q.push(m("two")), "second waits for the same answer");
-    let out = q.resolve(0x42, "Bob");
+    let out = q.resolve(0x42, "Bob", 8);
     assert_eq!(
         out.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
         ["one", "two"]
     );
     assert!(out.iter().all(|m| m.sender.as_deref() == Some("Bob")));
-    assert_eq!(q.resolve(0x42, "Bob"), Vec::new());
+    assert!(
+        out.iter().all(|m| m.sender_class == Some(8)),
+        "name query fills the class"
+    );
+    assert_eq!(q.resolve(0x42, "Bob", 8), Vec::new());
 }
 
 #[test]
@@ -141,4 +145,44 @@ fn warden_responses_match_scala() {
             );
         }
     }
+}
+
+#[test]
+fn server_message_texts_match_scala() {
+    let body = |t: u32, text: &str| {
+        let mut b = t.to_le_bytes().to_vec();
+        b.extend_from_slice(text.as_bytes());
+        b.push(0);
+        b
+    };
+    assert_eq!(
+        chat::parse_server_message(&body(1, "5:00")).as_deref(),
+        Some("Shutdown in 5:00")
+    );
+    assert_eq!(
+        chat::parse_server_message(&body(2, "1:00")).as_deref(),
+        Some("Restart in 1:00")
+    );
+    assert_eq!(
+        chat::parse_server_message(&body(4, "")).as_deref(),
+        Some("Shutdown cancelled.")
+    );
+    assert_eq!(
+        chat::parse_server_message(&body(5, "")).as_deref(),
+        Some("Restart cancelled.")
+    );
+    assert_eq!(
+        chat::parse_server_message(&body(3, "Hello")).as_deref(),
+        Some("Hello")
+    );
+    assert_eq!(chat::parse_server_message(&[1, 0]), None);
+}
+
+#[test]
+fn chat_type_bytes() {
+    use wowchat::config::ChatType;
+    assert_eq!(chat::tp_for(ChatType::Guild), tp::GUILD);
+    assert_eq!(chat::tp_for(ChatType::Officer), tp::OFFICER);
+    assert_eq!(chat::tp_for(ChatType::System), tp::SYSTEM);
+    assert_eq!(chat::tp_for(ChatType::Channel), tp::CHANNEL);
 }
