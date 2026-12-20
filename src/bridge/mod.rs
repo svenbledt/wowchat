@@ -3,6 +3,7 @@
 pub mod emoji;
 pub mod filters;
 pub mod links;
+pub mod role_sync;
 pub mod tags;
 pub mod text;
 pub mod who;
@@ -97,11 +98,14 @@ pub struct Bridge {
     /// Notification key → the channels its `channel` setting names.
     event_channels: HashMap<String, Vec<u64>>,
     who: who::Pending,
+    /// Role id and officer-note pattern, when role sync is on.
+    role_sync: Option<(u64, fancy_regex::Regex)>,
 }
 
 impl Bridge {
     #[must_use]
     pub fn new(cfg: Arc<Config>) -> Self {
+        let role_sync = role_sync_setup(&cfg);
         let links = LinkResolver::new(
             cfg.wow.expansion,
             cfg.discord.item_database.as_deref(),
@@ -120,6 +124,7 @@ impl Bridge {
             guild: None,
             event_channels: HashMap::new(),
             who: who::Pending::default(),
+            role_sync,
             links,
             filters,
             realm: String::new(),
@@ -141,7 +146,9 @@ impl Bridge {
         match e {
             GameEvent::Guild(snapshot) => {
                 self.guild = Some(Arc::clone(snapshot));
-                Vec::new()
+                let mut actions = vec![presence(&self.online_count(snapshot))];
+                actions.extend(self.sync_roles(snapshot));
+                actions
             }
             GameEvent::GuildEvent { kind, strings } => self.guild_event(*kind, strings),
             GameEvent::Achievement { name, id } => self.achievement(name, *id),
@@ -325,6 +332,50 @@ impl Bridge {
             .collect();
         hits.sort_unstable();
         hits.into_iter().take(25).map(|(_, n)| n.to_owned()).collect()
+    }
+
+    fn online_count(&self, g: &GuildSnapshot) -> String {
+        let n = g
+            .members
+            .values()
+            .filter(|m| m.online && !m.name.eq_ignore_ascii_case(&self.cfg.wow.character))
+            .count();
+        format!("{n} guildie{} online", if n == 1 { "" } else { "s" })
+    }
+
+    fn sync_roles(&self, roster: &GuildSnapshot) -> Vec<Action> {
+        let (Some(dir), Some((role_id, pattern))) = (&self.dir, &self.role_sync) else {
+            return Vec::new();
+        };
+        let mut actions = Vec::new();
+        for (guild_id, guild_name) in dir.guilds() {
+            let Some(found) = dir.role_members(guild_id, *role_id) else {
+                tracing::warn!("{}", role_sync::missing_role_warning(*role_id, &guild_name));
+                continue;
+            };
+            let plan = role_sync::plan(roster, &found.members, pattern);
+            let role_name = &found.role_name;
+            actions.extend(plan.add.into_iter().map(|(user_id, user_name, character)| {
+                Action::Discord(DiscordCommand::AddRole {
+                    guild_id,
+                    user_id,
+                    role_id: *role_id,
+                    role_name: role_name.clone(),
+                    user_name,
+                    character,
+                })
+            }));
+            actions.extend(plan.remove.into_iter().map(|(user_id, user_name)| {
+                Action::Discord(DiscordCommand::RemoveRole {
+                    guild_id,
+                    user_id,
+                    role_id: *role_id,
+                    role_name: role_name.clone(),
+                    user_name,
+                })
+            }));
+        }
+        actions
     }
 
     fn guild_channels(&self) -> Vec<u64> {
@@ -603,4 +654,19 @@ fn followup(to: &who::Reply, cards: Vec<cards::Card>) -> Action {
         token: to.token.clone(),
         reply: CommandReply::Followup(cards),
     })
+}
+
+fn role_sync_setup(cfg: &Config) -> Option<(u64, fancy_regex::Regex)> {
+    let rs = cfg.guild.role_sync.as_ref().filter(|r| r.enabled)?;
+    let Ok(role_id) = rs.role_id.as_deref()?.trim().parse::<u64>() else {
+        error!("GUILD_ROLE_ID is not a role id; role sync is off");
+        return None;
+    };
+    match fancy_regex::Regex::new(&rs.pattern) {
+        Ok(pattern) => Some((role_id, pattern)),
+        Err(e) => {
+            error!("Role sync pattern is invalid ({e}); role sync is off");
+            None
+        }
+    }
 }

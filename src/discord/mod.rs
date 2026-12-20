@@ -59,6 +59,21 @@ pub enum DiscordCommand {
         token: String,
         reply: commands::CommandReply,
     },
+    AddRole {
+        guild_id: u64,
+        user_id: u64,
+        role_id: u64,
+        role_name: String,
+        user_name: String,
+        character: String,
+    },
+    RemoveRole {
+        guild_id: u64,
+        user_id: u64,
+        role_id: u64,
+        role_name: String,
+        user_name: String,
+    },
     /// One message per card.
     Cards {
         channel_id: u64,
@@ -77,6 +92,21 @@ pub trait Directory: Send + Sync {
     fn roles(&self) -> Names;
     fn emoji(&self, lower_name: &str) -> Option<(u64, bool)>;
     fn bot_avatar_url(&self) -> Option<String>;
+    /// (id, name) of every Discord server the bot is in.
+    fn guilds(&self) -> Vec<(u64, String)> {
+        Vec::new()
+    }
+    /// `None` when the server has no role with that id.
+    fn role_members(&self, _guild: u64, _role: u64) -> Option<RoleMembers> {
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleMembers {
+    pub role_name: String,
+    /// (user id, username, has the role)
+    pub members: Vec<(u64, String, bool)>,
 }
 
 /// Runs until shutdown; returns `Err` when Discord refuses the token or the intents.
@@ -284,6 +314,9 @@ async fn run_commands(
                 token,
                 reply,
             } => commands::reply(&http, app_id, id, &token, reply).await,
+            c @ (DiscordCommand::AddRole { .. } | DiscordCommand::RemoveRole { .. }) => {
+                change_role(&http, c).await;
+            }
             DiscordCommand::Relay {
                 channel_id,
                 username,
@@ -342,5 +375,48 @@ fn set_presence(sender: &MessageSender, text: String) {
             }
         }
         Err(e) => warn!("Discord presence is invalid: {e}"),
+    }
+}
+
+async fn change_role(http: &Client, command: DiscordCommand) {
+    use twilight_model::id::Id;
+    let ids = |g: u64, u: u64, r: u64| Some((Id::new_checked(g)?, Id::new_checked(u)?, Id::new_checked(r)?));
+    match command {
+        DiscordCommand::AddRole {
+            guild_id,
+            user_id,
+            role_id,
+            role_name,
+            user_name,
+            character,
+        } => {
+            let Some((guild, user, role)) = ids(guild_id, user_id, role_id) else {
+                return;
+            };
+            match http.add_guild_member_role(guild, user, role).await {
+                Ok(_) => info!(
+                    "Assigned role {role_name} to Discord user {user_name} (matched with WoW character {character})"
+                ),
+                Err(e) => error!("Failed to assign role to {user_name}: {e}"),
+            }
+        }
+        DiscordCommand::RemoveRole {
+            guild_id,
+            user_id,
+            role_id,
+            role_name,
+            user_name,
+        } => {
+            let Some((guild, user, role)) = ids(guild_id, user_id, role_id) else {
+                return;
+            };
+            match http.remove_guild_member_role(guild, user, role).await {
+                Ok(_) => info!(
+                    "Removed role {role_name} from Discord user {user_name} (not found in officer notes)"
+                ),
+                Err(e) => error!("Failed to remove role from {user_name}: {e}"),
+            }
+        }
+        _ => {}
     }
 }

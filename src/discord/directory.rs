@@ -7,7 +7,7 @@ use twilight_model::channel::ChannelType;
 use twilight_model::guild::Permissions;
 use twilight_model::id::Id;
 
-use super::{Directory, Names};
+use super::{Directory, Names, RoleMembers};
 
 pub struct CacheDirectory {
     cache: Arc<InMemoryCache>,
@@ -65,6 +65,33 @@ impl Directory for CacheDirectory {
             usernames.push((user.name.clone(), user_id.get()));
         }
         (names, usernames)
+    }
+
+    fn guilds(&self) -> Vec<(u64, String)> {
+        self.cache
+            .iter()
+            .guilds()
+            .map(|g| (g.id().get(), g.name().to_owned()))
+            .collect()
+    }
+
+    fn role_members(&self, guild: u64, role: u64) -> Option<RoleMembers> {
+        let (guild_id, role_id) = (Id::new_checked(guild)?, Id::new_checked(role)?);
+        let role = self.cache.role(role_id).filter(|r| r.guild_id() == guild_id)?;
+        let ids = self.cache.guild_members(guild_id)?;
+        let members = ids
+            .iter()
+            .filter(|id| id.get() != self.self_id)
+            .filter_map(|id| {
+                let member = self.cache.member(guild_id, *id)?;
+                let user = self.cache.user(*id)?;
+                Some((id.get(), user.name.clone(), member.roles().contains(&role_id)))
+            })
+            .collect();
+        Some(RoleMembers {
+            role_name: role.name.clone(),
+            members,
+        })
     }
 
     fn roles(&self) -> Names {

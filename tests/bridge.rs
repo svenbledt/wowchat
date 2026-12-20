@@ -467,7 +467,10 @@ fn snapshot_before_ready_is_applied_later() {
     let mut bridge = Bridge::new(Arc::new(config(&[])));
     assert_eq!(
         bridge.on_game(&GameEvent::Guild(Arc::new(GuildSnapshot::default()))),
-        Vec::<Action>::new()
+        [Action::Discord(DiscordCommand::Presence(
+            "0 guildies online".into()
+        ))],
+        "only the presence: no routes to post to yet"
     );
     assert_eq!(
         bridge.on_game(&guild_event(GuildEventKind::Joined, &["Faust"])),
