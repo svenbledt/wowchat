@@ -18,5 +18,8 @@ try {
     docker rmi wowchat-scala-kat | Out-Null
 } finally {
     git -C $root worktree remove --force $tree
+    # Windows marks git's folders read-only, which can leave both behind after `worktree remove`.
+    Remove-Item $tree, (Join-Path $root '.git\worktrees\wowchat-scala-kat') -Recurse -Force -ErrorAction SilentlyContinue
+    git -C $root worktree prune
 }
 Write-Output "jar: $(Join-Path $out 'wowchat.jar')"
