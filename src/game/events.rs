@@ -1,0 +1,30 @@
+//! What the game session reports to the rest of the bridge, and what it accepts from it.
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub tp: u8,
+    pub lang: i32,
+    pub sender_guid: u64,
+    /// Filled once the name is known; messages wait in the name queue until then.
+    pub sender: Option<String>,
+    pub channel: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GameEvent {
+    Connected { realm: String },
+    InWorld { character: String },
+    Chat(ChatMessage),
+    Disconnected { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GameCommand {
+    SendChat {
+        tp: u8,
+        text: String,
+        target: Option<String>,
+    },
+    Logout,
+}

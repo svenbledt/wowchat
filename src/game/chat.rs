@@ -1,0 +1,128 @@
+//! Chat packets (GamePacketHandler*.scala `parseChatMessage`, `buildChatMessage`, name queries).
+
+use std::collections::HashMap;
+
+use bytes::{BufMut as _, Bytes, BytesMut};
+
+use super::events::ChatMessage;
+use super::opcodes::wotlk::SMSG_GM_MESSAGECHAT;
+use super::reader::Reader;
+
+/// Chat types for TBC and later (GamePackets.ChatEvents).
+pub mod tp {
+    pub const SYSTEM: u8 = 0x00;
+    pub const SAY: u8 = 0x01;
+    pub const GUILD: u8 = 0x04;
+    pub const OFFICER: u8 = 0x05;
+    pub const YELL: u8 = 0x06;
+    pub const WHISPER: u8 = 0x07;
+    pub const EMOTE: u8 = 0x0A;
+    pub const TEXT_EMOTE: u8 = 0x0B;
+    pub const CHANNEL: u8 = 0x11;
+    pub const ACHIEVEMENT: u8 = 0x30;
+    pub const GUILD_ACHIEVEMENT: u8 = 0x31;
+}
+
+/// `wants(tp, lower-cased channel)`: whether any configured channel relays this to Discord.
+#[must_use]
+pub fn parse_chat_wotlk(
+    id: u16,
+    body: &[u8],
+    self_guid: u64,
+    wants: &dyn Fn(u8, Option<&str>) -> bool,
+) -> Option<ChatMessage> {
+    let mut r = Reader::new(body);
+    let tp = r.u8()?;
+    let lang = r.i32()?;
+    if lang == -1 {
+        return None;
+    }
+    let guid = r.u64()?;
+    if tp != tp::SYSTEM && guid == self_guid {
+        return None;
+    }
+    r.skip(4)?;
+    if id == SMSG_GM_MESSAGECHAT {
+        r.skip(4)?;
+        r.cstring()?;
+    }
+    let channel = if tp == tp::CHANNEL {
+        Some(r.cstring()?)
+    } else {
+        None
+    };
+    let lower = channel.as_ref().map(|c| c.to_lowercase());
+    if tp != tp::GUILD_ACHIEVEMENT && !wants(tp, lower.as_deref()) {
+        return None;
+    }
+    r.skip(8)?;
+    let len = usize::try_from(r.i32()?).ok()?;
+    let text = String::from_utf8_lossy(r.take(len.checked_sub(1)?)?).into_owned();
+    if tp == tp::GUILD_ACHIEVEMENT {
+        return None;
+    }
+    Some(ChatMessage {
+        tp,
+        lang,
+        sender_guid: guid,
+        sender: None,
+        channel,
+        text,
+    })
+}
+
+/// CMSG_MESSAGECHAT body: type, language, optional target (whisper/channel name), text.
+#[must_use]
+pub fn build_chat(tp: u8, lang: i32, text: &str, target: Option<&str>) -> Bytes {
+    let mut out = BytesMut::with_capacity(10 + text.len() + target.map_or(0, str::len));
+    out.put_u32_le(u32::from(tp));
+    out.put_i32_le(lang);
+    if let Some(t) = target {
+        out.put_slice(t.as_bytes());
+        out.put_u8(0);
+    }
+    out.put_slice(text.as_bytes());
+    out.put_u8(0);
+    out.freeze()
+}
+
+/// SMSG_NAME_QUERY (WotLK): packed guid, known flag, name, realm, race, gender, class.
+#[must_use]
+pub fn parse_name_query_wotlk(body: &[u8]) -> Option<(u64, String, u8)> {
+    let mut r = Reader::new(body);
+    let guid = r.packed_guid()?;
+    if r.u8()? != 0 {
+        return Some((guid, "UNKNOWN".to_owned(), 0xFF));
+    }
+    let name = r.cstring()?;
+    r.cstring()?;
+    r.skip(2)?;
+    Some((guid, name, r.u8()?))
+}
+
+/// Messages from players whose name is not known yet, in arrival order per player.
+#[derive(Default)]
+pub struct NameQueue {
+    waiting: HashMap<u64, Vec<ChatMessage>>,
+}
+
+impl NameQueue {
+    /// Queues the message; true when this guid needs a name query (first message waiting).
+    pub fn push(&mut self, message: ChatMessage) -> bool {
+        let list = self.waiting.entry(message.sender_guid).or_default();
+        list.push(message);
+        list.len() == 1
+    }
+
+    pub fn resolve(&mut self, guid: u64, name: &str) -> Vec<ChatMessage> {
+        let mut out = self.waiting.remove(&guid).unwrap_or_default();
+        for m in &mut out {
+            m.sender = Some(name.to_owned());
+        }
+        out
+    }
+
+    pub fn clear(&mut self) {
+        self.waiting.clear();
+    }
+}
