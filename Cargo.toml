@@ -10,13 +10,19 @@ publish = false
 [dependencies]
 anyhow = "1"
 base64 = "0.23.1"
+bytes = "1.12.2"
+dotenvy = "0.15.7"
+futures-util = "0.3.34"
 hmac = "0.13.0"
 num-bigint = "0.5.1"
 rand = "0.10.5"
+regex = "1.13.2"
 serde = { version = "1.0.230", features = ["derive"] }
 sha1 = "0.11.0"
 sha2 = "0.11.3"
 thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
+tokio-util = { version = "0.7.20", features = ["codec"] }
 toml = "1.2.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
