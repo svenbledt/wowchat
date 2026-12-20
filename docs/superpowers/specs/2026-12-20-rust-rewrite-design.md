@@ -213,8 +213,8 @@ guidance for AI-assisted development, modelled on `F:\WorkDir\trojan_discordlogs
   and `tools/comment_budget_hook.mjs`, wired in `.claude/settings.json` as a `PostToolUse`
   `Write|Edit` hook exactly as there. Longer reasoning goes in a dated `docs/` page with a
   one-line pointer.
-- CI (`.github/workflows/ci.yml`): fmt check, clippy `-D warnings`, tests, comment-budget sweep,
-  docker build.
+- No hosted CI (user: GitHub Actions minutes are needed elsewhere). `tools/check.ps1` runs fmt check, clippy `-D warnings`, tests, comment-budget sweep,
+  and optionally the docker build, locally in a visible window.
 - `rustfmt.toml`, `clippy.toml` / `[lints]` table in `Cargo.toml`, `.gitignore`, `.dockerignore`,
   `.gitattributes` (LF line endings).
 

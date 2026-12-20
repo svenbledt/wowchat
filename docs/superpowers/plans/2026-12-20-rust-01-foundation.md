@@ -18,7 +18,7 @@
 - Packet layouts, timings (ping, keep-alive, roster refresh) and Warden answers match the Scala bot byte for byte; the Scala file and lines named in each task are the source of truth.
 - No `unwrap()`/`expect()` outside tests and `main` start-up; errors via `thiserror` (modules) and `anyhow` (top level).
 - Comments state only the non-obvious why; the hook allows at most 2 consecutive comment lines (file header at line 1 exempt).
-- The CoA attestation client file is never committed, never copied into the image, never read in CI.
+- The CoA attestation client file is never committed, never copied into the image, never read by automated checks.
 - **Every build and test run is launched in a visible terminal window** via `tools/run-visible.ps1` (Task 1); the agent reads the log for the result.
 - Live tests use the user's **second CoA account** (officer in the guild), never the production bot account; from plan 2 on they post only through a separate test bot application into private test channels on the main Discord server, never into the production channels.
 
@@ -86,9 +86,7 @@ Expected: a window opens; `logs/task1.log` ends with `EXIT 0`, contains `comment
 
 `CLAUDE.md` sections: Project overview (Rust rewrite of WoWChat; plan series and spec paths), Module map (filled in as modules land: `config`, `crypto`, `realm`, `game`, `supervisor`), Common commands table (`run-visible.ps1` usage; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `docker build -t wowchat .`), Rules (Global Constraints of this plan, verbatim), Gotchas (Scala source lives on `master`, read it with `git show master:<path>`; attestation file location `/app/attestation`; live tests only with the test account). `AGENTS.md`: one line pointing to `CLAUDE.md`.
 
-- [ ] **Step 7: CI**
-
-`.github/workflows/ci.yml` on push/PR: checkout, `dtolnay/rust-toolchain@1.99` with clippy+rustfmt, `Swatinem/rust-cache@v2`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `actions/setup-node@v4` (24) + `node --test tools/` + `node tools/comment_budget.mjs`, `docker build .`.
+- [ ] **Step 7: Local checks** — superseded: no hosted CI (user, 2026-12-20); `tools/check.ps1` runs the same steps locally.
 
 - [ ] **Step 8: Commit** (includes the design doc and this plan)
 
@@ -307,6 +305,6 @@ Derive exact expected bytes from `RealmPacketHandler.scala:120-170` on master (`
 
 ## Done when
 
-- `rust-rewrite` branch: `cargo fmt --check`, `clippy -D warnings`, `cargo test`, comment budget sweep, docker build all pass in CI.
+- `rust-rewrite` branch: `cargo fmt --check`, `clippy -D warnings`, `cargo test`, comment budget sweep, docker build all pass in `pwsh tools/check.ps1 -Docker` (no hosted CI).
 - The test character logs into the CoA realm from the Docker image, stays online ≥ 15 min, logs guild chat, survives a forced disconnect (pull network: `docker network disconnect`) by reconnecting after 10 s, and logs out cleanly on stop.
 - `CLAUDE.md` module map lists `config`, `crypto`, `realm`, `game`, `supervisor`.

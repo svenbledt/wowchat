@@ -36,8 +36,11 @@ Run every build and test through the visible-window helper, so the user can watc
 | Test | `cargo test` |
 | Comment budget | `node --test tools/comment_budget.test.mjs && node tools/comment_budget.mjs` |
 | Docker image | `docker build -t wowchat-rs .` |
+| **All checks before a push** | `pwsh tools/check.ps1` (add `-Docker` to include the image build) |
 
 The log lands in `logs/<log>.log`; its last line is `EXIT <code>`.
+There is **no hosted CI** (GitHub Actions minutes are reserved for other projects): never add a
+workflow under `.github/`; `tools/check.ps1` is the gate.
 
 ## Rules
 
