@@ -11,7 +11,6 @@ publish = false
 anyhow = "1"
 base64 = "0.23.1"
 bytes = "1.12.2"
-dotenvy = "0.15.7"
 futures-util = "0.3.34"
 hmac = "0.13.0"
 num-bigint = "0.5.1"

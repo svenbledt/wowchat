@@ -8,7 +8,7 @@ use std::path::Path;
 use base64::Engine as _;
 use toml::{Table, Value};
 
-pub use env::ENV_MAP;
+pub use env::{ENV_MAP, parse_env_file};
 
 const DEFAULTS: &str = include_str!("defaults.toml");
 

@@ -43,3 +43,23 @@ pub const ENV_MAP: &[(&str, &str)] = &[
     ("GUILD_CHAT_CHANNEL_ID", "chat.channels.2.discord.channel"),
     ("SYSTEM_MESSAGES_ENABLED", "chat.channels.2.enabled"),
 ];
+
+/// Reads a docker-compose `env_file` (the format Coolify uses): `KEY=VALUE` lines, value taken
+/// verbatim to the end of the line, one pair of surrounding quotes removed, `#` lines ignored.
+#[must_use]
+pub fn parse_env_file(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let l = l.strip_prefix("export ").unwrap_or(l);
+            let (key, value) = l.split_once('=')?;
+            let value = value.trim();
+            let unquoted = ['"', '\'']
+                .iter()
+                .find_map(|q| value.strip_prefix(*q)?.strip_suffix(*q))
+                .unwrap_or(value);
+            Some((key.trim().to_owned(), unquoted.to_owned()))
+        })
+        .collect()
+}

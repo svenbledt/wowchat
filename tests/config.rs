@@ -263,3 +263,21 @@ fn unsupported_version_is_an_error() {
         Err(ConfigError::Invalid(_))
     ));
 }
+
+#[test]
+fn env_file_reads_docker_style_values() {
+    let text = "# comment\nWOW_REALM=Pale Reach\n\nGUILD_WELCOME_MESSAGE=\"Hi %user, = welcome\"\nEMPTY=\nexport WOW_ACCOUNT='bot'\nnot a pair\r\nWOW_VERSION=coa\r\n";
+    assert_eq!(
+        wowchat::config::parse_env_file(text),
+        vec![
+            ("WOW_REALM".to_owned(), "Pale Reach".to_owned()),
+            (
+                "GUILD_WELCOME_MESSAGE".to_owned(),
+                "Hi %user, = welcome".to_owned()
+            ),
+            ("EMPTY".to_owned(), String::new()),
+            ("WOW_ACCOUNT".to_owned(), "bot".to_owned()),
+            ("WOW_VERSION".to_owned(), "coa".to_owned()),
+        ]
+    );
+}

@@ -21,10 +21,19 @@ async fn main() -> anyhow::Result<()> {
             path => file = Some(PathBuf::from(path)),
         }
     }
-    if dotenvy::dotenv().is_ok() {
-        tracing::info!("Loaded .env");
-    }
-    let cfg = config::load(file.as_deref(), &|k| std::env::var(k).ok()).context("configuration")?;
+    let dotenv = match std::fs::read_to_string(".env") {
+        Ok(text) => {
+            tracing::info!("Loaded .env");
+            config::parse_env_file(&text)
+        }
+        Err(_) => Vec::new(),
+    };
+    let lookup = |k: &str| {
+        std::env::var(k)
+            .ok()
+            .or_else(|| dotenv.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+    };
+    let cfg = config::load(file.as_deref(), &lookup).context("configuration")?;
 
     if realm_only {
         let session = realm::login(&cfg).await?;
