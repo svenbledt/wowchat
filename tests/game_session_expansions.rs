@@ -15,11 +15,12 @@ use tokio_util::sync::CancellationToken;
 use wowchat::config::{Config, Expansion};
 use wowchat::crypto::header::{BasicCrypt, HeaderCrypt, MopCrypt, TbcCrypt, WotlkCrypt};
 use wowchat::game::opcodes::{self, Op};
-use wowchat::game::proto::{AuthInput, for_expansion};
+use wowchat::game::proto::{AuthInput, ParsedChat, for_expansion};
 use wowchat::game::{GameEvent, run_session};
 use wowchat::realm::RealmSession;
 
 /// What the server says, in order, once the client's auth session has arrived.
+#[derive(Clone)]
 struct Script {
     session_key: [u8; 40],
     challenge: Vec<u8>,
@@ -143,6 +144,48 @@ impl Server {
         self.sock.write_all(body).await.unwrap();
     }
 
+    /// One encrypted client packet: the inverse of the stream `send` does not use.
+    async fn recv(&mut self) -> (Op, Vec<u8>) {
+        let mut h = [0u8; 6];
+        let h = if self.mop() { &mut h[..4] } else { &mut h[..] };
+        self.sock.read_exact(h).await.unwrap();
+        match self.e {
+            Expansion::Vanilla | Expansion::Tbc => self.crypt.decrypt(h),
+            _ => self.crypt.encrypt(h),
+        }
+        let (id, len) = if self.mop() {
+            let raw = u32::from_le_bytes(h[..4].try_into().unwrap());
+            (
+                u16::try_from(raw & 0x1FFF).unwrap(),
+                usize::try_from(raw >> 13).unwrap(),
+            )
+        } else {
+            (
+                u16::from_le_bytes([h[2], h[3]]),
+                usize::from(u16::from_be_bytes([h[0], h[1]])) - 4,
+            )
+        };
+        let mut body = vec![0; len];
+        self.sock.read_exact(&mut body).await.unwrap();
+        (opcodes::from_id(self.e, id).unwrap(), body)
+    }
+
+    /// Reads client packets up to `op` and checks its body; pings, keep-alives and the like pass.
+    async fn expect(&mut self, op: Op, body: &[u8]) {
+        loop {
+            let (got, got_body) = self.recv().await;
+            if got == op {
+                assert_eq!(got_body, body, "{:?} {op:?} body", self.e);
+                return;
+            }
+            assert!(
+                matches!(got, Op::CmsgPing | Op::CmsgKeepAlive | Op::CmsgTimeSyncResp),
+                "{:?}: {got:?} while waiting for {op:?}",
+                self.e
+            );
+        }
+    }
+
     /// One plain client packet (before the crypt is set up).
     async fn recv_plain(&mut self) -> (u16, Vec<u8>) {
         let mut h = [0u8; 4];
@@ -169,62 +212,80 @@ fn client_seed(e: Expansion, body: &[u8], account_len: usize) -> u32 {
     u32::from_be_bytes(body[at..at + 4].try_into().unwrap())
 }
 
+/// The world server's side: each answer goes out once the client's request for it has arrived.
+async fn serve(e: Expansion, script: Script, cfg: Arc<Config>, listener: tokio::net::TcpListener) {
+    let key = script.session_key;
+    let (sock, _) = listener.accept().await.unwrap();
+    let crypt: Box<dyn HeaderCrypt> = match e {
+        Expansion::Vanilla => Box::new(BasicCrypt::default()),
+        Expansion::Tbc => Box::new(TbcCrypt::default()),
+        Expansion::Wotlk | Expansion::Cataclysm => Box::new(WotlkCrypt::default()),
+        Expansion::Mop => Box::new(MopCrypt::default()),
+    };
+    let mut s = Server { e, crypt, sock };
+    if matches!(e, Expansion::Cataclysm | Expansion::Mop) {
+        s.send(
+            Op::WowConnection,
+            b"WORLD OF WARCRAFT CONNECTION - SERVER TO CLIENT\0",
+        )
+        .await;
+        let (id, body) = s.recv_plain().await;
+        assert_eq!(
+            Some(id),
+            opcodes::id(e, Op::WowConnection),
+            "{e:?} connection reply"
+        );
+        assert_eq!(body, b"RLD OF WARCRAFT CONNECTION - CLIENT TO SERVER\0");
+    }
+    s.send(Op::SmsgAuthChallenge, &script.challenge).await;
+    let (id, auth) = s.recv_plain().await;
+    assert_eq!(
+        Some(id),
+        opcodes::id(e, Op::CmsgAuthChallenge),
+        "{e:?} auth session opcode"
+    );
+    let wow = &cfg.wow;
+    let expected = for_expansion(e)
+        .auth_session(&AuthInput {
+            account: &wow.account,
+            build: wow.game_build,
+            realm_id: 1,
+            challenge: &script.challenge,
+            client_seed: client_seed(e, &auth, wow.account.len()),
+            session_key: &key,
+        })
+        .unwrap();
+    assert_eq!(auth, expected.to_vec(), "{e:?} auth session");
+    s.crypt.init(&key);
+    let proto = for_expansion(e);
+    s.send(Op::SmsgAuthResponse, &script.auth_ok).await;
+    s.expect(Op::CmsgCharEnum, &[]).await;
+    s.send(Op::SmsgCharEnum, &script.char_enum).await;
+    let me = proto.find_character(&script.char_enum, "testbot").unwrap();
+    s.expect(Op::CmsgPlayerLogin, &proto.player_login(me.guid)).await;
+    s.send(Op::SmsgLoginVerifyWorld, &[0; 20]).await;
+    if me.guild_guid != 0 {
+        s.expect(Op::CmsgGuildQuery, &proto.guild_query(me.guild_guid, me.guid))
+            .await;
+        s.expect(Op::CmsgGuildRoster, &proto.guild_roster()).await;
+    }
+    s.send(Op::SmsgMessagechat, &script.chat).await;
+    let Some(ParsedChat::Message(m)) = proto.parse_chat(Op::SmsgMessagechat, &script.chat, 0, &|_, _| true)
+    else {
+        panic!("{e:?}: the scripted chat line does not parse");
+    };
+    s.expect(Op::CmsgNameQuery, &proto.name_query(m.sender_guid))
+        .await;
+    s.send(Op::SmsgNameQuery, &script.name).await;
+    let _ = tokio::io::copy(&mut s.sock, &mut tokio::io::sink()).await;
+}
+
 async fn logs_in(e: Expansion, version: &str, script: Script) {
     let cfg = Arc::new(config(version));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server_cfg = Arc::clone(&cfg);
     let key = script.session_key;
-    let server = tokio::spawn(async move {
-        let (sock, _) = listener.accept().await.unwrap();
-        let crypt: Box<dyn HeaderCrypt> = match e {
-            Expansion::Vanilla => Box::new(BasicCrypt::default()),
-            Expansion::Tbc => Box::new(TbcCrypt::default()),
-            Expansion::Wotlk | Expansion::Cataclysm => Box::new(WotlkCrypt::default()),
-            Expansion::Mop => Box::new(MopCrypt::default()),
-        };
-        let mut s = Server { e, crypt, sock };
-        if matches!(e, Expansion::Cataclysm | Expansion::Mop) {
-            s.send(
-                Op::WowConnection,
-                b"WORLD OF WARCRAFT CONNECTION - SERVER TO CLIENT\0",
-            )
-            .await;
-            let (id, body) = s.recv_plain().await;
-            assert_eq!(
-                Some(id),
-                opcodes::id(e, Op::WowConnection),
-                "{e:?} connection reply"
-            );
-            assert_eq!(body, b"RLD OF WARCRAFT CONNECTION - CLIENT TO SERVER\0");
-        }
-        s.send(Op::SmsgAuthChallenge, &script.challenge).await;
-        let (id, auth) = s.recv_plain().await;
-        assert_eq!(
-            Some(id),
-            opcodes::id(e, Op::CmsgAuthChallenge),
-            "{e:?} auth session opcode"
-        );
-        let wow = &server_cfg.wow;
-        let expected = for_expansion(e)
-            .auth_session(&AuthInput {
-                account: &wow.account,
-                build: wow.game_build,
-                realm_id: 1,
-                challenge: &script.challenge,
-                client_seed: client_seed(e, &auth, wow.account.len()),
-                session_key: &key,
-            })
-            .unwrap();
-        assert_eq!(auth, expected.to_vec(), "{e:?} auth session");
-        s.crypt.init(&key);
-        s.send(Op::SmsgAuthResponse, &script.auth_ok).await;
-        s.send(Op::SmsgCharEnum, &script.char_enum).await;
-        s.send(Op::SmsgLoginVerifyWorld, &[0; 20]).await;
-        s.send(Op::SmsgMessagechat, &script.chat).await;
-        s.send(Op::SmsgNameQuery, &script.name).await;
-        let _ = tokio::io::copy(&mut s.sock, &mut tokio::io::sink()).await;
-    });
+    let server = tokio::spawn(serve(e, script.clone(), Arc::clone(&cfg), listener));
     let realm = RealmSession {
         host: "127.0.0.1".into(),
         port,
