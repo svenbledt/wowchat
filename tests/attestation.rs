@@ -163,3 +163,54 @@ fn prepare_reports_an_empty_attestation_folder_at_start() {
     .unwrap();
     assert!(!wowchat::game::prepare_attestation(&cfg));
 }
+
+fn answers_digest(build: &attestation::Build, count: u32) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut all = Sha256::new();
+    for seq in 0..count {
+        let mut c = vec![1, 1 + u8::from(seq % 2 == 1)];
+        c.extend_from_slice(&seq.to_le_bytes());
+        c.extend(Sha256::digest(seq.to_le_bytes()));
+        all.update(attestation::respond(build, &c, &[5; 40], &[(1, [0xAB; 32])]).unwrap_or_default());
+    }
+    all.finalize().iter().fold(String::new(), |mut out, b| {
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{b:02x}"));
+        out
+    })
+}
+
+#[test]
+fn answers_stay_byte_identical() {
+    const PINNED: &str = "5052f6559822e39a462fe405278636cf4e12b00d9a0db7969cac1e3fa34d1964";
+    let build = attestation::load(&tiny_pe(CODE)).unwrap();
+    assert_eq!(answers_digest(&build, 64), PINNED);
+    let mut moved = tiny_pe(CODE);
+    let base = 0x1000_0000u32;
+    moved[0x98 + 28..0x98 + 32].copy_from_slice(&base.to_le_bytes());
+    moved[0x210..0x214].copy_from_slice(&(base + 0x1050).to_le_bytes());
+    moved[0x300..0x308].copy_from_slice(&[0xFF; 8]);
+    let rebased = attestation::load(&moved).unwrap();
+    assert_eq!(
+        answers_digest(&rebased, 64),
+        PINNED,
+        "relocations are undone in every range"
+    );
+}
+
+#[test]
+fn a_build_read_from_disk_answers_like_one_from_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("client.exe");
+    std::fs::write(&path, tiny_pe(CODE)).unwrap();
+    let from_disk = attestation::load_configured(Some(&path)).unwrap();
+    let from_memory = attestation::load(&tiny_pe(CODE)).unwrap();
+    assert_eq!(answers_digest(&from_disk, 64), answers_digest(&from_memory, 64));
+}
+
+#[test]
+#[ignore = "needs WOWCHAT_ATTESTATION_FILE (the private client program)"]
+fn real_client_answers_digest() {
+    let path = std::env::var("WOWCHAT_ATTESTATION_FILE").unwrap();
+    let build = attestation::load_configured(Some(std::path::Path::new(&path))).unwrap();
+    println!("ANSWERS {}", answers_digest(&build, 200));
+}

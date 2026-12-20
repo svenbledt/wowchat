@@ -21,6 +21,7 @@ const MAX_HWID_COMPONENTS: usize = 8;
 const MAX_IMAGE_SIZE: u64 = 1 << 30;
 const MAX_SECTIONS: u64 = 96;
 const MAX_FIXUPS: usize = 8 << 20;
+const DIGEST_CHUNK: u64 = 1 << 20;
 const SECTION_EXECUTE: u64 = 0x2000_0000;
 const SECTION_WRITE: u64 = 0x8000_0000;
 const DIRECTORY_BASE_RELOC: u64 = 5;
@@ -35,12 +36,47 @@ struct Region {
     size: u64,
 }
 
-/// What an answer needs of an approved build: its tag, its digest and its measured sections.
+/// What an answer needs of an approved build: its tag, its digest and where its code lies.
+/// The code itself is read back from the file per challenge, which keeps ~11 MB out of memory.
 pub struct Build {
     tag: [u8; BUILD_TAG_SIZE],
     digest: [u8; 32],
+    layout: Layout,
+    source: Source,
+}
+
+/// The measured code's place in the file and what measuring changes in it.
+struct Layout {
+    header_size: u64,
+    image_base: u64,
+    placed: Vec<Placed>,
     regions: Vec<Region>,
-    region_bytes: Vec<Vec<u8>>,
+    masks: Vec<Region>,
+    fixups: Vec<Fixup>,
+}
+
+/// A section as the loader lays it out: `stored` bytes from `raw_pointer`, zeros after them.
+#[derive(Clone, Copy)]
+struct Placed {
+    va: u64,
+    stored: u64,
+    raw_pointer: u64,
+}
+
+enum Source {
+    Memory(Vec<u8>),
+    File { path: PathBuf, len: u64 },
+}
+
+type Reader<'a> = dyn FnMut(u64, &mut [u8]) -> Res<()> + 'a;
+
+fn slice_reader(file: &[u8]) -> impl FnMut(u64, &mut [u8]) -> Res<()> + '_ {
+    move |at, buf| {
+        let at = idx(at)?;
+        let bytes = file.get(at..at + buf.len()).ok_or("truncated file")?;
+        buf.copy_from_slice(bytes);
+        Ok(())
+    }
 }
 
 impl Build {
@@ -135,8 +171,12 @@ pub fn load_configured(configured: Option<&Path>) -> Option<Build> {
             );
             None
         }
-        Ok(bytes) => match load(&bytes) {
-            Ok(build) => {
+        Ok(bytes) => match measure(&bytes) {
+            Ok(mut build) => {
+                build.source = Source::File {
+                    len: bytes.len() as u64,
+                    path: path.clone(),
+                };
                 info!(
                     "Client attestation ready: {}, build tag {}",
                     path.display(),
@@ -191,11 +231,17 @@ fn build_file(configured: &Path) -> Option<PathBuf> {
 
 /// Measures a client program file the way the server measures its approved copy.
 pub fn load(file: &[u8]) -> Result<Build, String> {
+    let mut build = measure(file)?;
+    build.source = Source::Memory(file.to_vec());
+    Ok(build)
+}
+
+fn measure(file: &[u8]) -> Res<Build> {
     let headers = read_headers(file)?;
-    let image = map_file(file, &headers)?;
+    let placed = place_sections(file, &headers)?;
     let mut regions = Vec::new();
     for i in 0..headers.section_count {
-        let section = read_section(&image, &headers, i)?;
+        let section = read_section(file, &headers, i)?;
         if !inside(
             section.virtual_address,
             section.virtual_size,
@@ -225,17 +271,48 @@ pub fn load(file: &[u8]) -> Result<Build, String> {
     }
 
     let masks = iat_masks(&headers, &regions)?;
-    let fixups = read_fixups(&image, &headers, &regions)?;
-    let region_bytes = measured_bytes(&image, &headers, &regions, &masks, &fixups)?;
+    let mut layout = Layout {
+        header_size: headers.header_size,
+        image_base: headers.image_base,
+        placed,
+        regions,
+        masks,
+        fixups: Vec::new(),
+    };
+    let mut read = slice_reader(file);
+    let directory = if headers.reloc_directory.size == 0 {
+        Vec::new()
+    } else if inside(
+        headers.reloc_directory.rva,
+        headers.reloc_directory.size,
+        headers.size_of_image,
+    ) {
+        layout.span(&mut read, headers.reloc_directory)?
+    } else {
+        return refuse("relocation directory outside the image");
+    };
+    layout.fixups = read_fixups(&directory, &headers, &layout.regions)?;
 
     let mut digest = Sha256::new();
     digest.update(b"coa-warden image v1");
-    digest.update(le32(regions.len() as u64));
-    for (region, bytes) in regions.iter().zip(&region_bytes) {
+    digest.update(le32(layout.regions.len() as u64));
+    for region in &layout.regions {
         digest.update(le32(region.rva));
         digest.update(le32(region.size));
-        digest.update(bytes);
+        let mut done = 0;
+        while done < region.size {
+            let size = DIGEST_CHUNK.min(region.size - done);
+            digest.update(layout.measured(
+                &mut read,
+                Region {
+                    rva: region.rva + done,
+                    size,
+                },
+            )?);
+            done += size;
+        }
     }
+    let (regions, masks, fixups) = (&layout.regions, &layout.masks, &layout.fixups);
     let mut tag = Sha256::new();
     tag.update(b"coa-warden build v1");
     tag.update(le32(u64::from(headers.is64)));
@@ -243,7 +320,7 @@ pub fn load(file: &[u8]) -> Result<Build, String> {
     tag.update(le32(headers.time_date_stamp));
     tag.update(le32(headers.size_of_image));
     tag.update(le32(regions.len() as u64));
-    for region in &regions {
+    for region in regions {
         tag.update(le32(region.rva));
         tag.update(le32(region.size));
     }
@@ -255,8 +332,8 @@ pub fn load(file: &[u8]) -> Result<Build, String> {
     Ok(Build {
         tag: tag_out,
         digest: digest.finalize().into(),
-        regions,
-        region_bytes,
+        layout,
+        source: Source::Memory(Vec::new()),
     })
 }
 
@@ -283,42 +360,66 @@ fn iat_masks(headers: &Headers, regions: &[Region]) -> Res<Vec<Region>> {
     Ok(masks)
 }
 
-/// Each region's bytes with relocations undone and the import address table zeroed.
-fn measured_bytes(
-    image: &[u8],
-    headers: &Headers,
-    regions: &[Region],
-    masks: &[Region],
-    fixups: &[Fixup],
-) -> Res<Vec<Vec<u8>>> {
-    let mut region_bytes = Vec::with_capacity(regions.len());
-    for region in regions {
-        let (from, to) = (idx(region.rva)?, idx(region.rva + region.size)?);
-        let mut bytes = image[from..to].to_vec();
-        let first = fixups.partition_point(|f| f.rva < region.rva);
-        for fixup in fixups[first..]
-            .iter()
-            .take_while(|f| f.rva < region.rva + region.size)
-        {
-            let at = idx(fixup.rva - region.rva)?;
-            if fixup.width == 8 {
-                let v = u64_at(image, fixup.rva)?.wrapping_sub(headers.image_base);
-                bytes[at..at + 8].copy_from_slice(&v.to_le_bytes());
-            } else {
-                let v = u32_at(image, fixup.rva)?.wrapping_sub(headers.image_base & 0xFFFF_FFFF);
-                bytes[at..at + 4].copy_from_slice(&le32(v));
+impl Layout {
+    /// The bytes at `range` as the loader maps them, before relocation.
+    fn span(&self, read: &mut Reader<'_>, range: Region) -> Res<Vec<u8>> {
+        let mut out = vec![0u8; idx(range.size)?];
+        let end = range.rva + range.size;
+        let mut copy = |va: u64, stored: u64, raw: u64| -> Res<()> {
+            let (from, to) = (va.max(range.rva), (va + stored).min(end));
+            if from < to {
+                read(
+                    raw + (from - va),
+                    &mut out[idx(from - range.rva)?..idx(to - range.rva)?],
+                )?;
             }
+            Ok(())
+        };
+        copy(0, self.header_size, 0)?;
+        for p in &self.placed {
+            copy(p.va, p.stored, p.raw_pointer)?;
         }
-        for mask in masks {
-            let start = mask.rva.max(region.rva);
-            let end = (mask.rva + mask.size).min(region.rva + region.size);
-            if start < end {
-                bytes[idx(start - region.rva)?..idx(end - region.rva)?].fill(0);
-            }
-        }
-        region_bytes.push(bytes);
+        Ok(out)
     }
-    Ok(region_bytes)
+
+    /// Measured code bytes at `range` (inside one region): relocations undone, IAT zeroed.
+    fn measured(&self, read: &mut Reader<'_>, range: Region) -> Res<Vec<u8>> {
+        let region = self
+            .regions
+            .iter()
+            .find(|r| range.rva >= r.rva && range.rva + range.size <= r.rva + r.size)
+            .ok_or("range outside measured code")?;
+        // Widened by 7 so a relocation cut by the range edge is still undone whole.
+        let start = range.rva.saturating_sub(7).max(region.rva);
+        let end = (range.rva + range.size + 7).min(region.rva + region.size);
+        let mut bytes = self.span(
+            read,
+            Region {
+                rva: start,
+                size: end - start,
+            },
+        )?;
+        let first = self.fixups.partition_point(|f| f.rva < start);
+        for fixup in self.fixups[first..].iter().take_while(|f| f.rva + f.width <= end) {
+            let at = fixup.rva - start;
+            let i = idx(at)?;
+            if fixup.width == 8 {
+                let v = u64_at(&bytes, at)?.wrapping_sub(self.image_base);
+                bytes[i..i + 8].copy_from_slice(&v.to_le_bytes());
+            } else {
+                let v = u32_at(&bytes, at)?.wrapping_sub(self.image_base & 0xFFFF_FFFF);
+                bytes[i..i + 4].copy_from_slice(&le32(v));
+            }
+        }
+        for mask in &self.masks {
+            let (from, to) = (mask.rva.max(start), (mask.rva + mask.size).min(end));
+            if from < to {
+                bytes[idx(from - start)?..idx(to - start)?].fill(0);
+            }
+        }
+        let skip = idx(range.rva - start)?;
+        Ok(bytes[skip..skip + idx(range.size)?].to_vec())
+    }
 }
 
 /// The answer to a challenge, or None when the challenge is malformed.
@@ -343,7 +444,7 @@ pub fn respond(
     let mut key_mac = hmac(session_key);
     key_mac.update(b"coa-warden attestation key v1");
     let key = key_mac.finalize().into_bytes();
-    let ranges = derive_ranges(nonce, &build.regions);
+    let ranges = derive_ranges(nonce, &build.layout.regions);
 
     let mut mac = hmac(&key);
     mac.update(b"coa-warden response v1");
@@ -359,10 +460,11 @@ pub fn respond(
         mac.update(hash);
     }
     mac.update(&le32(ranges.len() as u64));
+    let mut source = build.source.open();
     for range in &ranges {
         mac.update(&le32(range.rva));
         mac.update(&le32(range.size));
-        mac.update(&read_range(build, *range));
+        mac.update(&source.read_range(&build.layout, *range));
     }
 
     let mut out = vec![PROTOCOL_VERSION];
@@ -406,17 +508,57 @@ fn derive_ranges(nonce: &[u8], regions: &[Region]) -> Vec<Region> {
         .collect()
 }
 
-fn read_range(build: &Build, range: Region) -> Vec<u8> {
-    build
-        .regions
-        .iter()
-        .position(|r| range.rva >= r.rva && range.rva - r.rva < r.size)
-        .and_then(|i| {
-            let from = usize::try_from(range.rva - build.regions[i].rva).ok()?;
-            let len = usize::try_from(range.size).ok()?;
-            build.region_bytes[i].get(from..from + len).map(<[u8]>::to_vec)
+/// The source opened once per challenge.
+enum Open<'a> {
+    Memory(&'a [u8]),
+    File(Res<std::fs::File>, &'a Path),
+}
+
+impl Source {
+    fn open(&self) -> Open<'_> {
+        match self {
+            Self::Memory(bytes) => Open::Memory(bytes),
+            Self::File { path, len } => {
+                let file = std::fs::File::open(path).map_err(|e| e.to_string());
+                let now = file
+                    .as_ref()
+                    .ok()
+                    .and_then(|f| f.metadata().ok())
+                    .map(|m| m.len());
+                if now.is_some_and(|now| now != *len) {
+                    error!(
+                        "{} changed since start; restart the bot to measure the new client",
+                        path.display()
+                    );
+                }
+                Open::File(file, path)
+            }
+        }
+    }
+}
+
+impl Open<'_> {
+    /// Zeros when the bytes cannot be read: the answer is then wrong, and the reason logged.
+    fn read_range(&mut self, layout: &Layout, range: Region) -> Vec<u8> {
+        let result = match self {
+            Open::Memory(bytes) => layout.measured(&mut slice_reader(bytes), range),
+            Open::File(Ok(file), _) => {
+                let mut read = |at: u64, buf: &mut [u8]| -> Res<()> {
+                    use std::io::{Read as _, Seek as _, SeekFrom};
+                    file.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
+                    file.read_exact(buf).map_err(|e| e.to_string())
+                };
+                layout.measured(&mut read, range)
+            }
+            Open::File(Err(e), _) => Err(e.clone()),
+        };
+        result.unwrap_or_else(|e| {
+            if let Open::File(_, path) = self {
+                error!("Client attestation cannot read {}: {e}", path.display());
+            }
+            vec![0; usize::try_from(range.size).unwrap_or(0)]
         })
-        .unwrap_or_else(|| vec![0; usize::try_from(range.size).unwrap_or(0)])
+    }
 }
 
 fn read_headers(data: &[u8]) -> Res<Headers> {
@@ -494,8 +636,8 @@ fn read_section(data: &[u8], headers: &Headers, index: u64) -> Res<Section> {
     })
 }
 
-/// Lays the file out by RVA the way the loader does, without relocating it.
-fn map_file(file: &[u8], headers: &Headers) -> Res<Vec<u8>> {
+/// Where the loader puts each section, checked the way it lays the file out by RVA.
+fn place_sections(file: &[u8], headers: &Headers) -> Res<Vec<Placed>> {
     let file_size = file.len() as u64;
     if headers.header_size > file_size
         || headers.header_size > headers.size_of_image
@@ -503,9 +645,7 @@ fn map_file(file: &[u8], headers: &Headers) -> Res<Vec<u8>> {
     {
         return refuse("headers do not fit the file");
     }
-    let mut mapped = vec![0u8; idx(headers.size_of_image)?];
-    let head = idx(headers.header_size)?;
-    mapped[..head].copy_from_slice(&file[..head]);
+    let mut placed = Vec::new();
     for index in 0..headers.section_count {
         let s = read_section(file, headers, index)?;
         if !inside(s.virtual_address, s.virtual_size, headers.size_of_image) {
@@ -519,28 +659,29 @@ fn map_file(file: &[u8], headers: &Headers) -> Res<Vec<u8>> {
             if !inside(s.raw_pointer, stored, file_size) {
                 return refuse("section data outside the file");
             }
-            let (src, dst, n) = (idx(s.raw_pointer)?, idx(s.virtual_address)?, idx(stored)?);
-            mapped[dst..dst + n].copy_from_slice(&file[src..src + n]);
+            placed.push(Placed {
+                va: s.virtual_address,
+                stored,
+                raw_pointer: s.raw_pointer,
+            });
         }
     }
-    Ok(mapped)
+    Ok(placed)
 }
 
 /// The relocated addresses inside the measured regions, sorted by RVA.
-fn read_fixups(image: &[u8], headers: &Headers, regions: &[Region]) -> Res<Vec<Fixup>> {
+/// `table` holds the relocation directory's bytes.
+fn read_fixups(table: &[u8], headers: &Headers, regions: &[Region]) -> Res<Vec<Fixup>> {
     let directory = headers.reloc_directory;
     let mut fixups = Vec::new();
     if directory.size == 0 {
         return Ok(fixups);
     }
-    if !inside(directory.rva, directory.size, headers.size_of_image) {
-        return refuse("relocation directory outside the image");
-    }
     let region_of = |rva: u64| regions.iter().find(|r| rva >= r.rva && rva - r.rva < r.size);
     let mut offset = 0;
     while directory.size - offset >= 8 {
-        let page_rva = u32_at(image, directory.rva + offset)?;
-        let block_size = u32_at(image, directory.rva + offset + 4)?;
+        let page_rva = u32_at(table, offset)?;
+        let block_size = u32_at(table, offset + 4)?;
         if page_rva == 0 && block_size == 0 {
             break;
         }
@@ -549,7 +690,7 @@ fn read_fixups(image: &[u8], headers: &Headers, regions: &[Region]) -> Res<Vec<F
         }
         let mut entry = 8;
         while entry < block_size {
-            let raw = u16_at(image, directory.rva + offset + entry)?;
+            let raw = u16_at(table, offset + entry)?;
             let reloc_type = raw >> 12;
             if reloc_type != RELOC_ABSOLUTE {
                 let rva = page_rva + (raw & 0xFFF);
