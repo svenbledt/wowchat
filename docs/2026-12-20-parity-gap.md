@@ -570,6 +570,9 @@ bit writer, `writeXorByte` writes `b ^ 1` only when `b != 0`); reader side `comm
 
 ## (D) Deployment / cut-over
 
+**Status (Plan 5, 2026-12-20):** health check, README, CHANGELOG and the compose comment are DONE;
+the notes below are the state before Plan 5.
+
 - Env vars: every variable in master's `docker-compose.yml` / `wowchat.conf` is mapped in
   `src/config/env.rs` `ENV_MAP` (DISCORD_TOKEN, DISCORD_TOKEN_BASE64, ITEM_DATABASE, LINK_URL_*,
   DETAILS_REPORTS_ENABLED, WOW_PLATFORM, WOW_VERSION, WOW_REALMLIST, WOW_REALM, WOW_ACCOUNT,

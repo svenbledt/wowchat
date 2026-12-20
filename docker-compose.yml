@@ -5,6 +5,7 @@ services:
       dockerfile: Dockerfile
     container_name: wowchat
     restart: unless-stopped
+    # command: ["/app/wowchat.toml"]
 
     # Environment variables - Set these values or use a .env file
     environment:
@@ -63,9 +64,8 @@ services:
       # Conquest of Azeroth only: put the approved client program (the .exe) into this host folder.
       # WOW_ATTESTATION_DIR sets another host folder, for example an absolute path on the server.
       - ${WOW_ATTESTATION_DIR:-./attestation}:/app/attestation
-      # Optional: Mount custom configuration file
-      # Note: Config is already in the image, only uncomment if you need to override
-      # - ./wowchat.conf:/app/wowchat.conf:ro
+      # Optional: a wowchat.toml for settings beyond the variables above (see README); also uncomment `command` at the top
+      # - ./wowchat.toml:/app/wowchat.toml:ro
       # Optional: Mount logs directory if you want to persist logs
       # - ./logs:/app/logs
 
