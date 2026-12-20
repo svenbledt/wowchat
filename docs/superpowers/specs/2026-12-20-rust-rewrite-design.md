@@ -154,7 +154,7 @@ the user may veto when reviewing this doc.
 3. **Slash commands**: `/who name` with **autocomplete** from the guild roster, `/online` with a
    **Refresh button**, `/gmotd`; registered per server on first connect (as today) and kept in sync.
    Responses go through deferred interactions so the WoW round-trip never times out.
-   Text commands `?who ?online ?gmotd` kept for parity.
+   Text commands `?who ?online ?gmotd` are **not** ported (user, 2026-12-20): slash commands only.
 4. **Replies**: a Discord reply to a relayed WoW message is sent to WoW as `@Name message`
    *(my call)*.
 5. **Presence**: custom status with guildies online / realm state (as today).
