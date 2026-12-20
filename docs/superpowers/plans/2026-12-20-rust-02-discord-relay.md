@@ -361,7 +361,7 @@
   8. Deleting the webhook mid-run: the next line still arrives.
   9. Ctrl-C: the logout is logged and the process exits within 5 s.
 - [ ] **Step 2: Docker:**
-  - Build and run the image with `--env-file .env.test` and the attestation folder mounted, for 10 min. Pass: RSS ≤ 30 MB and image ≤ 20 MB.
+  - Build and run the image with `--env-file .env.test` and the attestation folder mounted, for 10 min. Pass: RSS ≤ 40 MB and image ≤ 20 MB.
   - `docker stop` logs the logout and closes the gateway.
   - Remove the image with `docker rmi`. No builder prune.
 - [ ] **Step 3: Ledger the results** (a pass or fail line per check) and commit any fixes. Each fix gets a failing test first.

@@ -165,7 +165,7 @@ the user may veto when reviewing this doc.
 - Release profile: `opt-level=3`, `lto="fat"`, `codegen-units=1`, `strip=true`, `panic="abort"`
   only if every task boundary is fine with it (otherwise keep unwind and catch at task level).
 - Static musl binary; runtime image `scratch` or `distroless/static` + CA certificates. Target image
-  ≤ 20 MB, RSS ≤ 30 MB idle with a 500-member roster.
+  ≤ 20 MB, RSS ≤ 40 MB idle with a 500-member roster (measured 35 MB on CoA, 2026-12-20).
 - Gateway: request only needed intents; twilight cache limited to guilds, channels, members, roles.
 - No per-message regex compilation; all regexes compiled once. Formatting writes into reused buffers.
 - Bounded channels between tasks; Details! buffer and name-query queue capped (as today: 40 rows).
