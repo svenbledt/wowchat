@@ -156,9 +156,12 @@ impl Inboxes<'_> {
     /// Returns true when the Discord task ended on its own.
     async fn relay(self, bridge: &mut Bridge, out: &Outboxes, shutdown: &CancellationToken) -> bool {
         let (game_rx, discord_rx, dir_rx) = (self.game, self.discord, self.dir);
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => return false,
+                _ = tick.tick() => out.dispatch(bridge.on_tick(std::time::Instant::now())).await,
                 event = game_rx.recv() => match event {
                     Some(event) => {
                         log_event(&event);
@@ -169,6 +172,7 @@ impl Inboxes<'_> {
                 event = discord_rx.recv() => match event {
                     Some(DiscordEvent::Ready) => on_ready(bridge, dir_rx),
                     Some(DiscordEvent::Message(m)) => out.dispatch(bridge.on_discord(&m)).await,
+                    Some(DiscordEvent::Command(c)) => out.dispatch(bridge.on_command(&c, std::time::Instant::now())).await,
                     Some(DiscordEvent::Disconnected) => tracing::warn!("Disconnected from Discord, reconnecting..."),
                     None => return true,
                 },

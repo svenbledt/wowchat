@@ -1,6 +1,7 @@
 //! Discord gateway and REST: one shard, a small cache, commands executed one at a time.
 
 pub mod cards;
+pub mod commands;
 pub mod directory;
 pub mod gate;
 pub mod incoming;
@@ -34,6 +35,7 @@ const INTENTS_MESSAGE: &str = "Per new Discord rules, you must check the PRESENC
 pub enum DiscordEvent {
     Ready,
     Message(IncomingMessage),
+    Command(commands::SlashCommand),
     Disconnected,
 }
 
@@ -51,6 +53,12 @@ pub enum DiscordCommand {
         fallback_text: String,
     },
     Presence(String),
+    Respond {
+        id: u64,
+        app_id: u64,
+        token: String,
+        reply: commands::CommandReply,
+    },
     /// One message per card.
     Cards {
         channel_id: u64,
@@ -111,6 +119,7 @@ pub async fn run_discord(
         presence_tx,
     ));
     let links = Links {
+        http: &http,
         cache: &cache,
         events: &events,
         directory: &directory,
@@ -125,6 +134,7 @@ pub async fn run_discord(
 
 /// What the gateway loop shares with the bridge and the command task.
 struct Links<'a> {
+    http: &'a Arc<Client>,
     cache: &'a Arc<InMemoryCache>,
     events: &'a mpsc::Sender<DiscordEvent>,
     directory: &'a watch::Sender<Option<Arc<dyn Directory>>>,
@@ -135,6 +145,7 @@ struct Links<'a> {
 
 async fn run_shard(shard: &mut Shard, links: &Links<'_>, shutdown: &CancellationToken) -> anyhow::Result<()> {
     let mut self_id = 0;
+    let mut app_id = 0;
     let mut gate = gate::ReadyGate::default();
     loop {
         let wait = gate.deadline();
@@ -162,6 +173,7 @@ async fn run_shard(shard: &mut Shard, links: &Links<'_>, shutdown: &Cancellation
             Event::Ready(r) => {
                 info!("Connected to Discord as {}", r.user.name);
                 self_id = r.user.id.get();
+                app_id = r.application.id.get();
                 links.self_id.send_replace(self_id);
                 gate.on_ready(r.guilds.iter().map(|g| g.id.get()), Instant::now());
                 // A fresh session starts without the status set before it.
@@ -176,6 +188,18 @@ async fn run_shard(shard: &mut Shard, links: &Links<'_>, shutdown: &Cancellation
                 // Without the presence intent Discord sends members only on request.
                 let request = RequestGuildMembers::builder(g.id()).query("", None);
                 shard.command(&request);
+                let name = links
+                    .cache
+                    .guild(g.id())
+                    .map(|g| g.name().to_owned())
+                    .unwrap_or_default();
+                let (http, guild) = (Arc::clone(links.http), g.id().get());
+                tokio::spawn(async move { commands::register(&http, app_id, guild, &name).await });
+            }
+            Event::InteractionCreate(i) => {
+                if let Some(c) = commands::to_slash(&i) {
+                    let _ = links.events.send(DiscordEvent::Command(c)).await;
+                }
             }
             Event::MessageCreate(m) if gate.is_open() => {
                 let dir = links.directory.borrow().clone();
@@ -254,6 +278,12 @@ async fn run_commands(
         match command {
             DiscordCommand::Post { channel_id, text } => send::post(&http, channel_id, &text).await,
             DiscordCommand::Cards { channel_id, cards } => send::cards(&http, channel_id, &cards).await,
+            DiscordCommand::Respond {
+                id,
+                app_id,
+                token,
+                reply,
+            } => commands::reply(&http, app_id, id, &token, reply).await,
             DiscordCommand::Relay {
                 channel_id,
                 username,

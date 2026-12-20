@@ -238,3 +238,22 @@ fn link_button(label: &str, url: &str) -> Component {
         url: Some(url.to_owned()),
     })
 }
+
+/// Puts a button with `custom_id` at the bottom of the last card.
+pub fn add_button(cards: &mut [Card], label: &str, custom_id: &str) {
+    if let Some(Component::Container(c)) = cards.last_mut() {
+        c.components.push(Component::ActionRow(ActionRow {
+            components: vec![Component::Button(Button {
+                custom_id: Some(custom_id.to_owned()),
+                disabled: false,
+                emoji: None,
+                id: None,
+                label: Some(label.to_owned()),
+                sku_id: None,
+                style: ButtonStyle::Secondary,
+                url: None,
+            })],
+            id: None,
+        }));
+    }
+}

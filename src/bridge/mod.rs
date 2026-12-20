@@ -15,6 +15,7 @@ use tracing::{error, info};
 use self::filters::Filters;
 use self::links::LinkResolver;
 use crate::config::{ChatDirection, Config, DiscordChannelConfig, WowChannelConfig};
+use crate::discord::commands::{CommandReply, Kind, REFRESH_ONLINE, SlashCommand};
 use crate::discord::{Directory, DiscordCommand, IncomingMessage, cards};
 use crate::game::chat::{tp, tp_for};
 use crate::game::classes::icon_slug;
@@ -95,6 +96,7 @@ pub struct Bridge {
     guild: Option<Arc<GuildSnapshot>>,
     /// Notification key → the channels its `channel` setting names.
     event_channels: HashMap<String, Vec<u64>>,
+    who: who::Pending,
 }
 
 impl Bridge {
@@ -117,6 +119,7 @@ impl Bridge {
             dir: None,
             guild: None,
             event_channels: HashMap::new(),
+            who: who::Pending::default(),
             links,
             filters,
             realm: String::new(),
@@ -142,7 +145,7 @@ impl Bridge {
             }
             GameEvent::GuildEvent { kind, strings } => self.guild_event(*kind, strings),
             GameEvent::Achievement { name, id } => self.achievement(name, *id),
-            GameEvent::WhoResult(_) => Vec::new(),
+            GameEvent::WhoResult(results) => self.who_result(results),
             GameEvent::Connected { realm } => {
                 self.realm.clone_from(realm);
                 Vec::new()
@@ -172,6 +175,156 @@ impl Bridge {
                 vec![presence("Login refused")]
             }
         }
+    }
+
+    /// A slash command, autocomplete request or refresh click.
+    pub fn on_command(&mut self, c: &SlashCommand, now: std::time::Instant) -> Vec<Action> {
+        let respond = |reply: CommandReply| respond(c, reply);
+        if c.kind == Kind::Autocomplete {
+            return vec![respond(CommandReply::Choices(
+                self.name_choices(c.option.as_deref().unwrap_or("")),
+            ))];
+        }
+        let commands_channels = &self.cfg.discord.enable_commands_channels;
+        let refusal = if c.guild.is_none() {
+            Some("Commands only work in a server.")
+        } else if !commands_channels.is_empty()
+            && !c
+                .channel_name
+                .as_ref()
+                .is_some_and(|n| commands_channels.contains(n))
+        {
+            Some("Commands are not enabled in this channel.")
+        } else if !self.in_world {
+            Some("Bot is not online.")
+        } else {
+            None
+        };
+        if let Some(text) = refusal {
+            return vec![respond(CommandReply::Ephemeral(text.to_owned()))];
+        }
+        match (c.name.as_str(), c.option.as_deref()) {
+            ("who", Some(name)) => {
+                let mut actions = vec![
+                    respond(CommandReply::Defer),
+                    Action::Game(GameCommand::Who {
+                        name: name.to_owned(),
+                    }),
+                ];
+                let reply = who::Reply {
+                    app_id: c.app_id,
+                    token: c.token.clone(),
+                };
+                if let Some((evicted, name)) = self.who.push(reply, name.to_owned(), now) {
+                    actions.push(followup(&evicted, vec![cards::not_found(&name)]));
+                }
+                actions
+            }
+            ("who" | "online", _) => {
+                let mut list = self.online_cards();
+                cards::add_button(&mut list, "Refresh", REFRESH_ONLINE);
+                if c.kind == Kind::Refresh {
+                    vec![respond(CommandReply::UpdateCards(list))]
+                } else {
+                    vec![
+                        respond(CommandReply::Defer),
+                        respond(CommandReply::Followup(list)),
+                    ]
+                }
+            }
+            ("gmotd", _) => {
+                let motd = self
+                    .guild
+                    .as_ref()
+                    .and_then(|g| g.motd.clone())
+                    .filter(|m| !m.is_empty());
+                let text = match (motd, self.cfg.guild.notifications.get("motd")) {
+                    (Some(motd), Some(n)) => n
+                        .format
+                        .replace("%time", &text::now_hms())
+                        .replace("%user", "")
+                        .replace("%message", &motd),
+                    _ => "No guild message of the day is set.".to_owned(),
+                };
+                vec![
+                    respond(CommandReply::Defer),
+                    respond(CommandReply::FollowupText(text)),
+                ]
+            }
+            (other, _) => vec![respond(CommandReply::Ephemeral(format!(
+                "Unknown command /{other}"
+            )))],
+        }
+    }
+
+    /// Timers: who requests the server never answered.
+    pub fn on_tick(&mut self, now: std::time::Instant) -> Vec<Action> {
+        self.who
+            .expired(now)
+            .into_iter()
+            .map(|(reply, name)| followup(&reply, vec![cards::not_found(&name)]))
+            .collect()
+    }
+
+    fn who_result(&mut self, results: &[crate::game::guild::WhoEntry]) -> Vec<Action> {
+        let Some((reply, name)) = self.who.pop() else {
+            return Vec::new();
+        };
+        let roster = self.guild.as_deref().cloned().unwrap_or_default();
+        let found = who::answer(&name, results, &roster, &self.lookup());
+        vec![followup(&reply, found)]
+    }
+
+    fn lookup(&self) -> who::Lookup {
+        who::Lookup {
+            expansion: self.cfg.wow.expansion,
+            coa: self.cfg.wow.coa,
+            icon_base: Some(icon_base(&self.cfg)),
+        }
+    }
+
+    fn online_cards(&self) -> Vec<cards::Card> {
+        let Some(g) = self.guild.as_deref() else {
+            return cards::guild_online(None, &[]);
+        };
+        let mut online: Vec<&crate::game::guild::GuildMember> = g
+            .members
+            .values()
+            .filter(|m| m.online && !m.name.eq_ignore_ascii_case(&self.cfg.wow.character))
+            .collect();
+        online.sort_by(|a, b| a.name.cmp(&b.name));
+        let (exp, coa) = (self.cfg.wow.expansion, self.cfg.wow.coa);
+        let lines: Vec<String> = online
+            .iter()
+            .map(|m| {
+                cards::online_line(
+                    &m.name,
+                    m.level,
+                    crate::game::classes::class_name(m.class, exp, coa),
+                    data::area_name(coa, exp, m.zone),
+                )
+            })
+            .collect();
+        cards::guild_online(
+            Some(&g.name).filter(|n| !n.is_empty()).map(String::as_str),
+            &lines,
+        )
+    }
+
+    /// Roster names starting with `typed`, online first, then by name.
+    fn name_choices(&self, typed: &str) -> Vec<String> {
+        let Some(g) = self.guild.as_deref() else {
+            return Vec::new();
+        };
+        let typed = typed.to_lowercase();
+        let mut hits: Vec<(bool, &str)> = g
+            .members
+            .values()
+            .filter(|m| m.name.to_lowercase().starts_with(&typed))
+            .map(|m| (!m.online, m.name.as_str()))
+            .collect();
+        hits.sort_unstable();
+        hits.into_iter().take(25).map(|(_, n)| n.to_owned()).collect()
     }
 
     fn guild_channels(&self) -> Vec<u64> {
@@ -432,4 +585,22 @@ pub fn icon_base(cfg: &Config) -> String {
     } else {
         format!("{}/", base.trim_end_matches('/'))
     }
+}
+
+fn respond(c: &SlashCommand, reply: CommandReply) -> Action {
+    Action::Discord(DiscordCommand::Respond {
+        id: c.id,
+        app_id: c.app_id,
+        token: c.token.clone(),
+        reply,
+    })
+}
+
+fn followup(to: &who::Reply, cards: Vec<cards::Card>) -> Action {
+    Action::Discord(DiscordCommand::Respond {
+        id: 0,
+        app_id: to.app_id,
+        token: to.token.clone(),
+        reply: CommandReply::Followup(cards),
+    })
 }
