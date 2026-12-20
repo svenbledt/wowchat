@@ -1,0 +1,64 @@
+# CLAUDE.md
+
+## Project overview
+
+WoWChat is a Discord ↔ World of Warcraft chat bridge: a bot character logs into a WoW realm and
+relays guild/officer/custom-channel chat both ways, posts guild events, and answers who/online
+commands. This branch (`rust-rewrite`) is a full Rust rewrite of the Scala bot on `master`.
+
+- Design: `docs/superpowers/specs/2026-12-20-rust-rewrite-design.md`
+- Plans: `docs/superpowers/plans/2026-12-20-rust-0N-*.md` (1 foundation + CoA login, 2 Discord relay,
+  3 guild features, 4 other expansions, 5 deployment)
+- Production runs Conquest of Azeroth (CoA: a 3.3.5a client with extras) in Docker on Coolify,
+  configured only by environment variables.
+
+## Module map
+
+| Module | Responsibility |
+|---|---|
+| `config` | env vars + optional TOML file → `Config` (same variable names as the Scala bot) |
+| `crypto` | RC4, SRP6, header crypt per expansion, CoA hardware ID trailer, SHA1Randx |
+| `realm` | realm (logon) server: SRP6 login, realm list → `RealmSession` |
+| `game` | world server: framing codec, auth, character login, chat, Warden, CoA attestation |
+| `supervisor` | reconnect timing, SIGTERM logout |
+
+Update this table when a module lands or changes responsibility.
+
+## Common commands
+
+Run every build and test through the visible-window helper, so the user can watch it:
+
+| Task | Command |
+|---|---|
+| Any command, visible + logged | `pwsh tools/run-visible.ps1 -Name <log> -Command "<cmd1> && <cmd2>" -Wait` |
+| Format check | `cargo fmt --check` |
+| Lint | `cargo clippy --all-targets -- -D warnings` |
+| Test | `cargo test` |
+| Comment budget | `node --test tools/comment_budget.test.mjs && node tools/comment_budget.mjs` |
+| Docker image | `docker build -t wowchat-rs .` |
+
+The log lands in `logs/<log>.log`; its last line is `EXIT <code>`.
+
+## Rules
+
+- Packet layouts, timings (ping, keep-alive, roster refresh) and Warden answers match the Scala bot
+  byte for byte. The Scala source is the reference: `git show master:src/main/scala/wowchat/<path>`.
+- Environment variable names and meanings never change (`docker-compose.yml` is the list).
+- No `unwrap()`/`expect()` outside tests and start-up in `main`; errors via `thiserror` in modules,
+  `anyhow` at the top.
+- Comments state only the non-obvious why. A hook blocks more than 2 consecutive comment lines
+  (file header at line 1 exempt); longer reasoning goes in a dated `docs/` page with a pointer.
+- Tests first: write the failing test, watch it fail, then implement.
+- Known-answer vectors in `tests/fixtures/kat/` come from the Scala code (`tools/kat/`); never
+  edit them by hand.
+
+## Gotchas
+
+- The CoA attestation client file (`/app/attestation` in the container, `attestation/` locally)
+  is private: never commit it, copy it into the image, or read it in CI.
+- Live tests use the **test account** from the local `.env` (git-ignored), never the production
+  bot account, and post only through the test Discord bot into private test channels.
+- Two clients on one account kick each other off: never run a local bot with the production
+  account while production is up.
+- `docker builder prune --filter until=…` deletes cache **older** than the filter, i.e. other
+  projects' cache. Remove only the images you built.

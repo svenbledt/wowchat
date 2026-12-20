@@ -1,0 +1,1 @@
+//! Library crate behind the `wowchat` binary, so integration tests can reach every module.

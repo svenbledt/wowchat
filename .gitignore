@@ -1,8 +1,12 @@
-.idea
-*iml
-target
-GreetBot
+/target
+/logs
+/.idea
+*.iml
 .env
+*.exe
 
 # Approved client program for the attestation check (private, never committed)
 attestation/
+
+# Per-plan agent scratch (ledgers, briefs)
+.superpowers/
