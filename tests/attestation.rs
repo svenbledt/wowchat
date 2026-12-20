@@ -142,3 +142,24 @@ fn real_client_file_is_measurable() {
     let answer = attestation::respond(&build, &challenge(1, 1), &[5; 40], &[]).unwrap();
     assert_eq!(answer.len(), 1 + 4 + 16 + 1 + 32);
 }
+
+#[test]
+fn prepare_reports_an_empty_attestation_folder_at_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_str().unwrap().to_owned();
+    let vars = [
+        ("DISCORD_TOKEN", "t"),
+        ("WOW_ACCOUNT", "a"),
+        ("WOW_PASSWORD", "p"),
+        ("WOW_CHARACTER", "c"),
+        ("WOW_REALMLIST", "h"),
+        ("WOW_REALM", "r"),
+        ("WOW_VERSION", "coa"),
+        ("WOW_ATTESTATION_BUILD", folder.as_str()),
+    ];
+    let cfg = wowchat::config::load(None, &|k| {
+        vars.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned())
+    })
+    .unwrap();
+    assert!(!wowchat::game::prepare_attestation(&cfg));
+}

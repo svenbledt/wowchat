@@ -203,3 +203,21 @@ fn codec_short_failed_proof() {
     let (id, packet) = codec.decode(&mut buf).unwrap().unwrap();
     assert_eq!((id, &packet[..]), (0x01, &[0x05][..]));
 }
+
+#[test]
+fn ban_or_suspension_on_challenge_is_refused() {
+    for code in [0x03, 0x0C] {
+        assert!(matches!(
+            packets::parse_challenge(&[0x00, code]),
+            Err(RealmError::Refused(AuthResult(c))) if c == code
+        ));
+    }
+}
+
+#[test]
+fn azerothcore_wrong_password_on_proof_is_refused() {
+    assert!(matches!(
+        packets::check_proof(&[0x04, 0, 0], &[0; 20]),
+        Err(RealmError::Refused(AuthResult(0x04)))
+    ));
+}

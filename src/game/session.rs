@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval_at, timeout};
 use tokio_util::codec::Framed;
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 use super::attestation::{self, Build};
 use super::chat::{self, NameQueue, tp};
@@ -90,11 +90,14 @@ pub async fn run_session(
         "Connecting to game server {} ({}:{})",
         realm.realm_name, realm.host, realm.port
     );
-    let stream = timeout(
+    let connect = timeout(
         CONNECT_TIMEOUT,
         TcpStream::connect((realm.host.as_str(), realm.port)),
-    )
-    .await
+    );
+    let stream = tokio::select! {
+        () = shutdown.cancelled() => return Ok(()),
+        r = connect => r,
+    }
     .map_err(|_| SessionError::Disconnected("Failed to connect to game server! timed out".into()))??;
     stream.set_nodelay(true)?;
     let mut conn = Framed::new(stream, GameCodec::new(Box::new(WotlkCrypt::default()), true));
@@ -216,6 +219,13 @@ fn language(race: u8) -> i32 {
         0x18 => 0x2A,
         _ => 0x07,
     }
+}
+
+/// Measures the configured client file once, so a bad `WOW_ATTESTATION_BUILD` shows at start
+/// and the first server challenge is answered without reading the file. Returns whether it is usable.
+#[must_use]
+pub fn prepare_attestation(cfg: &Config) -> bool {
+    attestation_build(cfg).is_some()
 }
 
 fn attestation_build(cfg: &Config) -> Option<&'static Build> {
@@ -448,7 +458,7 @@ impl Session {
         let Some(build) = attestation_build(&self.cfg) else {
             if !self.attestation_warned {
                 self.attestation_warned = true;
-                error!(
+                warn!(
                     "The server asked for client attestation, but no usable attestation_build is configured (WOW_ATTESTATION_BUILD). The server will disconnect the bot once it enforces the check."
                 );
             }

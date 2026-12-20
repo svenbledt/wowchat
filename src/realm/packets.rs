@@ -139,14 +139,17 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Challenge failures: a bad realm version will not fix itself; anything else may.
+/// Challenge failures: a bad realm version, ban or suspension will not fix itself; anything else may.
 pub fn parse_challenge(body: &[u8]) -> Result<Challenge, RealmError> {
     let mut r = Reader::new(body);
     r.u8()?;
     let result = AuthResult(r.u8()?);
     if !result.is_success() {
         return Err(match result.0 {
-            AuthResult::VERSION_INVALID | AuthResult::VERSION_UPDATE => RealmError::Refused(result),
+            AuthResult::VERSION_INVALID
+            | AuthResult::VERSION_UPDATE
+            | AuthResult::BANNED
+            | AuthResult::SUSPENDED => RealmError::Refused(result),
             _ => RealmError::Disconnected(result.to_string()),
         });
     }
@@ -178,15 +181,17 @@ pub fn logon_proof(a_pub: &[u8; 32], m1: &[u8; 20], crc_hash: &[u8; 20]) -> Vec<
     p
 }
 
-/// Proof failures: a wrong password, ban or suspension will not fix itself; anything else may.
+/// Proof failures: a wrong password (AzerothCore sends UNKNOWN_ACCOUNT for it), ban or suspension
+/// will not fix itself; anything else may.
 pub fn check_proof(body: &[u8], expected_m2: &[u8; 20]) -> Result<(), RealmError> {
     let mut r = Reader::new(body);
     let result = AuthResult(r.u8()?);
     if !result.is_success() {
         return Err(match result.0 {
-            AuthResult::INCORRECT_PASSWORD | AuthResult::BANNED | AuthResult::SUSPENDED => {
-                RealmError::Refused(result)
-            }
+            AuthResult::INCORRECT_PASSWORD
+            | AuthResult::UNKNOWN_ACCOUNT
+            | AuthResult::BANNED
+            | AuthResult::SUSPENDED => RealmError::Refused(result),
             _ => RealmError::Disconnected(result.to_string()),
         });
     }

@@ -9,7 +9,7 @@ use tracing_subscriber::EnvFilter;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use wowchat::game::{GameEvent, chat};
-use wowchat::{config, realm, supervisor};
+use wowchat::{config, game, realm, supervisor};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -54,6 +54,9 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if cfg.wow.coa {
+        let _ = game::prepare_attestation(&cfg);
+    }
     let cfg = Arc::new(cfg);
     let (events_tx, mut events_rx) = mpsc::channel(1024);
     let (_commands_tx, commands_rx) = mpsc::channel(256);

@@ -120,3 +120,51 @@ async fn silent_server_is_dropped_after_60s_despite_pings() {
         started.elapsed()
     );
 }
+
+#[tokio::test]
+async fn shutdown_during_game_connect_returns_at_once() {
+    use std::sync::Arc;
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+    use wowchat::game::run_session;
+    use wowchat::realm::RealmSession;
+
+    let vars = [
+        ("DISCORD_TOKEN", "t"),
+        ("WOW_ACCOUNT", "a"),
+        ("WOW_PASSWORD", "p"),
+        ("WOW_CHARACTER", "c"),
+        ("WOW_REALMLIST", "h"),
+        ("WOW_REALM", "r"),
+        ("WOW_VERSION", "3.3.5"),
+    ];
+    let Ok(cfg) = wowchat::config::load(None, &|k| {
+        vars.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned())
+    }) else {
+        panic!("config")
+    };
+    // 192.0.2.0/24 is TEST-NET-1: never routed, so the connect hangs until cancelled.
+    let realm = RealmSession {
+        host: "192.0.2.1".into(),
+        port: 8085,
+        realm_name: "r".into(),
+        realm_id: 1,
+        session_key: [0; 40],
+    };
+    let (events_tx, _events_rx) = mpsc::channel(16);
+    let (_commands_tx, mut commands_rx) = mpsc::channel(16);
+    let shutdown = CancellationToken::new();
+    let stopper = shutdown.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stopper.cancel();
+    });
+    let started = std::time::Instant::now();
+    let result = run_session(Arc::new(cfg), realm, events_tx, &mut commands_rx, &shutdown).await;
+    assert!(result.is_ok(), "{:?}", result.err().map(|e| e.to_string()));
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+}
