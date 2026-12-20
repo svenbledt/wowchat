@@ -1,5 +1,6 @@
 //! Discord gateway and REST: one shard, a small cache, commands executed one at a time.
 
+pub mod cards;
 pub mod directory;
 pub mod gate;
 pub mod incoming;
@@ -50,6 +51,11 @@ pub enum DiscordCommand {
         fallback_text: String,
     },
     Presence(String),
+    /// One message per card.
+    Cards {
+        channel_id: u64,
+        cards: Vec<cards::Card>,
+    },
 }
 
 /// (name, id) pairs.
@@ -247,6 +253,7 @@ async fn run_commands(
         }
         match command {
             DiscordCommand::Post { channel_id, text } => send::post(&http, channel_id, &text).await,
+            DiscordCommand::Cards { channel_id, cards } => send::cards(&http, channel_id, &cards).await,
             DiscordCommand::Relay {
                 channel_id,
                 username,
