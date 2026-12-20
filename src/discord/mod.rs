@@ -292,6 +292,44 @@ async fn close(shard: &mut Shard) {
     let _ = tokio::time::timeout(Duration::from_secs(3), drain).await;
 }
 
+/// Which worker runs a command: interaction replies must land within 3 s, and role changes
+/// may sit out a rate limit without holding up the relay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    Main,
+    Interaction,
+    Roles,
+}
+
+#[must_use]
+pub fn lane(c: &DiscordCommand) -> Lane {
+    match c {
+        DiscordCommand::Respond { .. } => Lane::Interaction,
+        DiscordCommand::AddRole { .. } | DiscordCommand::RemoveRole { .. } => Lane::Roles,
+        _ => Lane::Main,
+    }
+}
+
+/// A worker that runs its commands one by one, so replies to one interaction stay in order.
+fn spawn_lane(http: &Arc<Client>) -> mpsc::UnboundedSender<DiscordCommand> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<DiscordCommand>();
+    let http = Arc::clone(http);
+    tokio::spawn(async move {
+        while let Some(command) = rx.recv().await {
+            match command {
+                DiscordCommand::Respond {
+                    id,
+                    app_id,
+                    token,
+                    reply,
+                } => commands::reply(&http, app_id, id, &token, reply).await,
+                other => change_role(&http, other).await,
+            }
+        }
+    });
+    tx
+}
+
 async fn run_commands(
     http: Arc<Client>,
     sender: MessageSender,
@@ -301,22 +339,29 @@ async fn run_commands(
     presence: watch::Sender<Option<String>>,
 ) {
     let mut pool = WebhookPool::new(*self_id.borrow_and_update());
+    let interactions = spawn_lane(&http);
+    let roles = spawn_lane(&http);
     while let Some(command) = commands.recv().await {
+        let command = match lane(&command) {
+            Lane::Interaction => {
+                let _ = interactions.send(command);
+                continue;
+            }
+            Lane::Roles => {
+                let _ = roles.send(command);
+                continue;
+            }
+            Lane::Main => command,
+        };
         if self_id.has_changed().unwrap_or(false) {
             pool = WebhookPool::new(*self_id.borrow_and_update());
         }
         match command {
             DiscordCommand::Post { channel_id, text } => send::post(&http, channel_id, &text).await,
             DiscordCommand::Cards { channel_id, cards } => send::cards(&http, channel_id, &cards).await,
-            DiscordCommand::Respond {
-                id,
-                app_id,
-                token,
-                reply,
-            } => commands::reply(&http, app_id, id, &token, reply).await,
-            c @ (DiscordCommand::AddRole { .. } | DiscordCommand::RemoveRole { .. }) => {
-                change_role(&http, c).await;
-            }
+            DiscordCommand::Respond { .. }
+            | DiscordCommand::AddRole { .. }
+            | DiscordCommand::RemoveRole { .. } => {}
             DiscordCommand::Relay {
                 channel_id,
                 username,

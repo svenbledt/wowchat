@@ -154,11 +154,28 @@ fn long_report_splits_into_cards() {
         header: HEADER.into(),
         rows,
     });
-    assert_eq!(cards.len(), 2);
-    let first = texts(&serde_json::to_value(&cards[0]).unwrap_or_default());
-    let last = texts(&serde_json::to_value(&cards[1]).unwrap_or_default());
-    assert!(first[0].starts_with("## ⚔️") && first.len() == 2, "{first:?}");
-    assert!(last.last().is_some_and(|f| f.ends_with("40 entries")) && last.len() == 2);
+    assert_eq!(cards.len(), 3, "about 5800 characters at 2000 per card");
+    let all: Vec<Vec<String>> = cards
+        .iter()
+        .map(|c| texts(&serde_json::to_value(c).unwrap_or_default()))
+        .collect();
+    assert!(
+        all[0][0].starts_with("## ⚔️") && all[0].len() == 2,
+        "{:?}",
+        all[0]
+    );
+    assert_eq!(all[1].len(), 1, "a middle card has only rows");
+    assert!(all[2].last().is_some_and(|f| f.ends_with("40 entries")) && all[2].len() == 2);
+    let rows: usize = all
+        .iter()
+        .map(|t| {
+            t.iter()
+                .filter(|x| !x.starts_with("##") && !x.starts_with("-#"))
+                .map(|x| x.lines().count())
+                .sum::<usize>()
+        })
+        .sum();
+    assert_eq!(rows, 40, "no row is lost between cards");
 }
 
 struct Dir;

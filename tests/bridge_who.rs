@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use wowchat::bridge::who::{self, Lookup, Pending, Reply};
+use wowchat::bridge::who::{self, Answer, Lookup, Pending, Push, Reply};
 use wowchat::config::Expansion;
 use wowchat::game::guild::{self, GuildMember, GuildSnapshot, WhoEntry};
 
@@ -161,21 +161,85 @@ fn reply(n: u64) -> Reply {
     }
 }
 
+fn names(entries: &[&str]) -> Vec<WhoEntry> {
+    entries.iter().map(|n| online(n)).collect()
+}
+
 #[test]
-fn pending_is_fifo_capped_and_times_out() {
+fn requests_are_sent_one_at_a_time() {
+    let t = Instant::now();
+    let mut p = Pending::default();
+    assert_eq!(
+        p.push(reply(1), "Faust".into(), t),
+        Push {
+            send: true,
+            evicted: None
+        }
+    );
+    assert_eq!(
+        p.push(reply(2), "Abe".into(), t),
+        Push {
+            send: false,
+            evicted: None
+        },
+        "waits for Faust's answer"
+    );
+    let a = p.answer(&names(&["Faust"]), t + Duration::from_secs(1));
+    assert_eq!(
+        a.answered.map(|(r, n)| (r.token, n)),
+        Some(("t1".into(), "Faust".into()))
+    );
+    assert_eq!(a.send_next.as_deref(), Some("Abe"));
+    let b = p.answer(&[], t + Duration::from_secs(2));
+    assert_eq!(
+        b.answered.map(|(r, _)| r.token),
+        Some("t2".into()),
+        "an empty answer is still an answer"
+    );
+    assert_eq!(b.send_next, None);
+}
+
+#[test]
+fn late_answer_for_expired_request_is_dropped() {
+    let t = Instant::now();
+    let mut p = Pending::default();
+    p.push(reply(1), "Faust".into(), t);
+    p.push(reply(2), "Abe".into(), t);
+    assert_eq!(p.expired(t + Duration::from_secs(9)), None);
+    let (gone, next) = p
+        .expired(t + Duration::from_secs(10))
+        .unwrap_or_else(|| panic!("Faust expires"));
+    assert_eq!(
+        (gone.0.token.as_str(), gone.1.as_str(), next.as_deref()),
+        ("t1", "Faust", Some("Abe"))
+    );
+    let late = p.answer(&names(&["Faust"]), t + Duration::from_secs(11));
+    assert_eq!(
+        late,
+        Answer {
+            answered: None,
+            send_next: None
+        },
+        "Faust's late answer is not Abe's"
+    );
+    let real = p.answer(&names(&["Abe", "Abel"]), t + Duration::from_secs(12));
+    assert_eq!(real.answered.map(|(r, _)| r.token), Some("t2".into()));
+    assert_eq!(
+        p.expired(t + Duration::from_secs(25)),
+        None,
+        "Abe's wait started when it was sent"
+    );
+}
+
+#[test]
+fn full_queue_evicts_the_oldest_waiting_request() {
     let t = Instant::now();
     let mut p = Pending::default();
     let evicted: Vec<String> = (0..6)
-        .filter_map(|i| p.push(reply(i), format!("n{i}"), t))
+        .filter_map(|i| p.push(reply(i), format!("n{i}"), t).evicted)
         .map(|(r, _)| r.token)
         .collect();
-    assert_eq!(evicted, ["t0"], "the evicted request still gets an answer");
-    assert_eq!(
-        p.pop().map(|(r, n)| (r.token, n)),
-        Some(("t1".into(), "n1".into())),
-        "the oldest of six is dropped"
-    );
-    assert_eq!(p.expired(t + Duration::from_secs(9)).len(), 0);
-    assert_eq!(p.expired(t + Duration::from_secs(10)).len(), 4);
-    assert!(p.pop().is_none());
+    assert_eq!(evicted, ["t1"], "t0 is in flight and stays; t1 never went out");
+    let a = p.answer(&names(&["n0"]), t);
+    assert_eq!(a.send_next.as_deref(), Some("n2"));
 }

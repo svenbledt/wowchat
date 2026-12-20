@@ -235,3 +235,18 @@ fn presence_counts_other_online_members() {
     assert_eq!(p(&[("Botchar", true, "")]), ["0 guildies online"]);
     assert_eq!(p(&[]), ["0 guildies online"], "never negative");
 }
+
+#[test]
+fn role_change_is_not_repeated_while_discord_catches_up() {
+    let cfg = config(&[("GUILD_ROLE_SYNC_ENABLED", "1"), ("GUILD_ROLE_ID", "7")]);
+    let mut b = Bridge::new(Arc::new(cfg));
+    let dir: Arc<dyn Directory> = Arc::new(Dir);
+    b.on_ready(dir);
+    let roster = Arc::new(snapshot(&[("Faust", true, "sven"), ("Cid", false, "other")]));
+    assert_eq!(roles(&b.on_game(&GameEvent::Guild(Arc::clone(&roster)))).len(), 2);
+    assert_eq!(
+        roles(&b.on_game(&GameEvent::Guild(roster))),
+        [],
+        "the cache still shows the old roles; the changes are already on their way"
+    );
+}

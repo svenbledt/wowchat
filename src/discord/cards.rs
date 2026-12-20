@@ -12,8 +12,8 @@ pub const ONLINE: u32 = 0x2E_CC71;
 pub const OFFLINE: u32 = 0x95_A5A6;
 pub const NOT_FOUND: u32 = 0xE7_4C3C;
 pub const GUILD: u32 = 0x34_98DB;
-/// A message holds 4000 characters of text in all; this leaves room for the header and footer.
-const MAX_TEXT: usize = 3500;
+/// Characters in one TextDisplay (twilight-validate `TEXT_DISPLAY_CONTENT_LENGTH_MAX`).
+pub const MAX_TEXT: usize = 2000;
 
 /// A player as a card shows them; `race` is unknown for guild members taken from the roster.
 #[derive(Debug, Clone)]

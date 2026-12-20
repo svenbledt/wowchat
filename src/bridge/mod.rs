@@ -25,6 +25,8 @@ use crate::game::data;
 use crate::game::guild::{GuildEventKind, GuildSnapshot};
 use crate::game::{ChatMessage, GameCommand, GameEvent};
 
+/// A change Discord never confirmed is tried again after this long.
+const ROLE_RESEND_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
 const DEFAULT_ICON_BASE: &str =
     "https://raw.githubusercontent.com/svenbledt/wowchat/master/assets/class-icons/";
 /// Discord.scala `onMessageReceived`, word for word.
@@ -102,6 +104,8 @@ pub struct Bridge {
     details: details::Collector,
     /// Role id and officer-note pattern, when role sync is on.
     role_sync: Option<(u64, fancy_regex::Regex)>,
+    /// Role changes sent lately: the cache shows them only once Discord confirms.
+    roles_sent: HashMap<(u64, u64), (bool, std::time::Instant)>,
 }
 
 impl Bridge {
@@ -128,6 +132,7 @@ impl Bridge {
             who: who::Pending::default(),
             details: details::Collector::default(),
             role_sync,
+            roles_sent: HashMap::new(),
             links,
             filters,
             realm: String::new(),
@@ -215,17 +220,18 @@ impl Bridge {
         }
         match (c.name.as_str(), c.option.as_deref()) {
             ("who", Some(name)) => {
-                let mut actions = vec![
-                    respond(CommandReply::Defer),
-                    Action::Game(GameCommand::Who {
-                        name: name.to_owned(),
-                    }),
-                ];
+                let mut actions = vec![respond(CommandReply::Defer)];
                 let reply = who::Reply {
                     app_id: c.app_id,
                     token: c.token.clone(),
                 };
-                if let Some((evicted, name)) = self.who.push(reply, name.to_owned(), now) {
+                let push = self.who.push(reply, name.to_owned(), now);
+                if push.send {
+                    actions.push(Action::Game(GameCommand::Who {
+                        name: name.to_owned(),
+                    }));
+                }
+                if let Some((evicted, name)) = push.evicted {
                     actions.push(followup(&evicted, vec![cards::not_found(&name)]));
                 }
                 actions
@@ -269,12 +275,11 @@ impl Bridge {
 
     /// Timers: who requests the server never answered.
     pub fn on_tick(&mut self, now: std::time::Instant) -> Vec<Action> {
-        let mut actions: Vec<Action> = self
-            .who
-            .expired(now)
-            .into_iter()
-            .map(|(reply, name)| followup(&reply, vec![cards::not_found(&name)]))
-            .collect();
+        let mut actions = Vec::new();
+        if let Some(((reply, name), next)) = self.who.expired(now) {
+            actions.push(followup(&reply, vec![cards::not_found(&name)]));
+            actions.extend(next.map(|name| Action::Game(GameCommand::Who { name })));
+        }
         for report in self.details.due(now) {
             actions.extend(self.post_report(&report));
         }
@@ -306,12 +311,21 @@ impl Bridge {
     }
 
     fn who_result(&mut self, results: &[crate::game::guild::WhoEntry]) -> Vec<Action> {
-        let Some((reply, name)) = self.who.pop() else {
-            return Vec::new();
-        };
-        let roster = self.guild.as_deref().cloned().unwrap_or_default();
-        let found = who::answer(&name, results, &roster, &self.lookup());
-        vec![followup(&reply, found)]
+        let answer = self.who.answer(results, std::time::Instant::now());
+        let mut actions = Vec::new();
+        if let Some((reply, name)) = answer.answered {
+            let roster = self.guild.as_deref().cloned().unwrap_or_default();
+            actions.push(followup(
+                &reply,
+                who::answer(&name, results, &roster, &self.lookup()),
+            ));
+        }
+        actions.extend(
+            answer
+                .send_next
+                .map(|name| Action::Game(GameCommand::Who { name })),
+        );
+        actions
     }
 
     fn lookup(&self) -> who::Lookup {
@@ -375,7 +389,7 @@ impl Bridge {
         format!("{n} guildie{} online", if n == 1 { "" } else { "s" })
     }
 
-    fn sync_roles(&self, roster: &GuildSnapshot) -> Vec<Action> {
+    fn sync_roles(&mut self, roster: &GuildSnapshot) -> Vec<Action> {
         let (Some(dir), Some((role_id, pattern))) = (&self.dir, &self.role_sync) else {
             return Vec::new();
         };
@@ -385,7 +399,20 @@ impl Bridge {
                 tracing::warn!("{}", role_sync::missing_role_warning(*role_id, &guild_name));
                 continue;
             };
-            let plan = role_sync::plan(roster, &found.members, pattern);
+            let mut plan = role_sync::plan(roster, &found.members, pattern);
+            let now = std::time::Instant::now();
+            self.roles_sent
+                .retain(|_, (_, at)| now.duration_since(*at) < ROLE_RESEND_AFTER);
+            let mut fresh = |user: u64, add: bool| {
+                let key = (guild_id, user);
+                if self.roles_sent.get(&key).is_some_and(|(sent, _)| *sent == add) {
+                    return false;
+                }
+                self.roles_sent.insert(key, (add, now));
+                true
+            };
+            plan.add.retain(|(user, _, _)| fresh(*user, true));
+            plan.remove.retain(|(user, _)| fresh(*user, false));
             let role_name = &found.role_name;
             actions.extend(plan.add.into_iter().map(|(user_id, user_name, character)| {
                 Action::Discord(DiscordCommand::AddRole {

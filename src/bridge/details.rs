@@ -14,8 +14,6 @@ pub type Key = (u8, Option<String>);
 /// The addon sends one line at a time under chat throttling: wait until its sender goes quiet.
 const IDLE_FLUSH: Duration = Duration::from_millis(5000);
 const MAX_ROWS: usize = 40;
-const MAX_LIST_TEXT: usize = 3500;
-
 #[expect(clippy::unwrap_used, reason = "constant patterns")]
 static HEADER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\s*Details!\s*:?\s+(.+?)\s*$").unwrap());
 #[expect(clippy::unwrap_used, reason = "constant patterns")]
@@ -214,7 +212,7 @@ pub fn render(r: &Report) -> Vec<Card> {
     for line in lines {
         let fits = chunks
             .last()
-            .is_none_or(|c| c.is_empty() || c.len() + line.len() < MAX_LIST_TEXT);
+            .is_none_or(|c| c.is_empty() || c.chars().count() + 1 + line.chars().count() <= cards::MAX_TEXT);
         if !fits {
             chunks.push(String::new());
         }

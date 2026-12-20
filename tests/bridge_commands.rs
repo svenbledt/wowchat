@@ -278,3 +278,39 @@ fn autocomplete_from_roster() {
         bridge(config(&[]), false).on_command(&cmd("who", Some("fa"), Kind::Autocomplete), Instant::now());
     assert_eq!(replies(&offline), [CommandReply::Choices(Vec::new())]);
 }
+
+fn who_sent(actions: &[Action]) -> Vec<String> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Game(GameCommand::Who { name }) => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn second_who_waits_for_the_first() {
+    let mut b = bridge(config(&[]), true);
+    let t = Instant::now();
+    assert_eq!(
+        who_sent(&b.on_command(&cmd("who", Some("Faust"), Kind::Run), t)),
+        ["Faust"]
+    );
+    let mut second = cmd("who", Some("Abe"), Kind::Run);
+    second.token = "tok2".into();
+    assert_eq!(who_sent(&b.on_command(&second, t)), Vec::<String>::new());
+    let answer = b.on_game(&GameEvent::WhoResult(Vec::new()));
+    assert_eq!(who_sent(&answer), ["Abe"]);
+    let tokens: Vec<String> = answer
+        .iter()
+        .filter_map(|a| match a {
+            Action::Discord(DiscordCommand::Respond { token, .. }) => Some(token.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tokens, ["tok"], "the empty answer went to Faust's request");
+    let timeout = b.on_tick(t + Duration::from_secs(30));
+    assert_eq!(who_sent(&timeout), Vec::<String>::new());
+    assert_eq!(replies(&timeout).len(), 1, "Abe times out on its own clock");
+}

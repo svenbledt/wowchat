@@ -99,39 +99,80 @@ pub fn answer(request: &str, results: &[WhoEntry], roster: &GuildSnapshot, look:
     results.iter().take(3).map(|e| online_card(e, look)).collect()
 }
 
-/// Who requests waiting for the server, answered in order (responses carry no id).
+/// Who requests, sent one at a time: SMSG_WHO carries no id, so only one may be in flight.
 #[derive(Debug, Default)]
 pub struct Pending {
-    queue: VecDeque<(Reply, String, Instant)>,
+    /// The head is in flight since its `Instant`; the others wait unsent.
+    queue: VecDeque<(Reply, String, Option<Instant>)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Push {
+    /// Send CMSG_WHO for the new request now.
+    pub send: bool,
+    /// Pushed out of a full queue before it was sent; it still needs an answer.
+    pub evicted: Option<(Reply, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub answered: Option<(Reply, String)>,
+    /// The request to send next.
+    pub send_next: Option<String>,
 }
 
 impl Pending {
-    /// Returns the request pushed out when the queue is full; it still needs an answer.
-    pub fn push(&mut self, reply: Reply, name: String, now: Instant) -> Option<(Reply, String)> {
+    pub fn push(&mut self, reply: Reply, name: String, now: Instant) -> Push {
         let evicted = if self.queue.len() >= MAX_PENDING {
-            self.queue.pop_front().map(|(r, n, _)| (r, n))
+            self.queue.remove(1).map(|(r, n, _)| (r, n))
         } else {
             None
         };
-        self.queue.push_back((reply, name, now));
-        evicted
+        let send = self.queue.is_empty();
+        self.queue.push_back((reply, name, send.then_some(now)));
+        Push { send, evicted }
     }
 
-    pub fn pop(&mut self) -> Option<(Reply, String)> {
-        self.queue.pop_front().map(|(r, n, _)| (r, n))
-    }
-
-    /// Requests the server never answered in time.
-    pub fn expired(&mut self, now: Instant) -> Vec<(Reply, String)> {
-        let mut out = Vec::new();
-        while let Some((_, _, at)) = self.queue.front() {
-            if now.duration_since(*at) < ANSWER_WAIT {
-                break;
+    /// An SMSG_WHO arrived. Results naming none of the request are a late answer to an expired one.
+    pub fn answer(&mut self, results: &[WhoEntry], now: Instant) -> Answer {
+        let wanted = match self.queue.front() {
+            Some((_, name, Some(_))) => name.to_lowercase(),
+            _ => {
+                return Answer {
+                    answered: None,
+                    send_next: None,
+                };
             }
-            if let Some((r, n, _)) = self.queue.pop_front() {
-                out.push((r, n));
-            }
+        };
+        let plausible = results.is_empty() || results.iter().any(|e| e.name.to_lowercase().contains(&wanted));
+        if !plausible {
+            return Answer {
+                answered: None,
+                send_next: None,
+            };
         }
-        out
+        let answered = self.queue.pop_front().map(|(r, n, _)| (r, n));
+        Answer {
+            answered,
+            send_next: self.start_next(now),
+        }
+    }
+
+    /// The request in flight when the server took too long, and the request to send next.
+    pub fn expired(&mut self, now: Instant) -> Option<((Reply, String), Option<String>)> {
+        let Some((_, _, Some(at))) = self.queue.front() else {
+            return None;
+        };
+        if now.duration_since(*at) < ANSWER_WAIT {
+            return None;
+        }
+        let (reply, name, _) = self.queue.pop_front()?;
+        Some(((reply, name), self.start_next(now)))
+    }
+
+    fn start_next(&mut self, now: Instant) -> Option<String> {
+        let (_, name, sent) = self.queue.front_mut()?;
+        *sent = Some(now);
+        Some(name.clone())
     }
 }
