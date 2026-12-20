@@ -136,3 +136,9 @@ impl HeaderCrypt for WotlkCrypt {
         self.server.is_some()
     }
 }
+
+/// The server-to-client RC4 stream as the server sets it up; tests use it to play the server.
+#[must_use]
+pub fn server_stream(session_key: &[u8]) -> Rc4 {
+    dropped_rc4(&WOTLK_SERVER_SEED, session_key)
+}

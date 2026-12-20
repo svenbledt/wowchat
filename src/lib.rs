@@ -2,4 +2,5 @@
 
 pub mod config;
 pub mod crypto;
+pub mod game;
 pub mod realm;
