@@ -2,6 +2,7 @@
 
 pub mod attestation;
 pub mod auth;
+pub mod bits;
 pub mod chat;
 pub mod classes;
 mod codec;
