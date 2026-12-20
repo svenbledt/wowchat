@@ -3,6 +3,7 @@
 /.idea
 *.iml
 .env
+.env.*
 *.exe
 
 # Approved client program for the attestation check (private, never committed)

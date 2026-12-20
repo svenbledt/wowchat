@@ -21,6 +21,8 @@ commands. This branch (`rust-rewrite`) is a full Rust rewrite of the Scala bot o
 | `realm` | realm (logon) server: SRP6 login, realm list → `RealmSession` |
 | `game` | world server: framing codec, auth, character login, chat, Warden, CoA attestation |
 | `supervisor` | reconnect timing, SIGTERM logout |
+| `bridge` | routes, formatting, links, emoji, tags and filters between WoW chat and Discord |
+| `discord` | twilight gateway + REST, cache directory, channel webhooks, bot messages |
 
 Update this table when a module lands or changes responsibility.
 
@@ -36,7 +38,7 @@ Run builds and tests directly in the shell; redirect long output to a file and r
 | Test | `cargo test` |
 | Comment budget | `node --test tools/comment_budget.test.mjs && node tools/comment_budget.mjs` |
 | Docker image | `docker build -t wowchat-rs .` |
-| **All checks before a push** | `pwsh tools/check.ps1` (add `-Docker` to include the image build) |
+| **All checks before a push** | `pwsh tools/check.ps1` (add `-Docker` for the image build; runs in the shell, log in `logs/check.log`) |
 
 There is **no hosted CI** (GitHub Actions minutes are reserved for other projects): never add a
 workflow under `.github/`; `tools/check.ps1` is the gate.

@@ -5,3 +5,296 @@ pub mod filters;
 pub mod links;
 pub mod tags;
 pub mod text;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use tracing::{error, info};
+
+use self::filters::Filters;
+use self::links::LinkResolver;
+use crate::config::{ChatDirection, Config, DiscordChannelConfig, WowChannelConfig};
+use crate::discord::{Directory, DiscordCommand, IncomingMessage};
+use crate::game::chat::{tp, tp_for};
+use crate::game::classes::icon_slug;
+use crate::game::{ChatMessage, GameCommand, GameEvent};
+
+const DEFAULT_ICON_BASE: &str =
+    "https://raw.githubusercontent.com/svenbledt/wowchat/master/assets/class-icons/";
+/// Discord.scala `onMessageReceived`, word for word.
+const EMPTY_CONTENT: &str = "the content was empty. You likely forgot to enable MESSAGE CONTENT INTENT for your bot in the Discord Developers portal.";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Discord(DiscordCommand),
+    Game(GameCommand),
+}
+
+struct DiscordRoute {
+    channel_id: u64,
+    channel_name: String,
+    config: DiscordChannelConfig,
+}
+
+/// Which Discord channels each WoW chat goes to, and back (Discord.scala `onStatusChange`).
+#[derive(Default)]
+pub struct Routes {
+    to_discord: HashMap<(u8, Option<String>), Vec<DiscordRoute>>,
+    to_wow: HashMap<u64, Vec<WowChannelConfig>>,
+}
+
+impl Routes {
+    /// Matches each configured channel by name (any case) or id; returns the values that matched
+    /// no text channel.
+    #[must_use]
+    pub fn build(cfg: &Config, channels: &[(u64, String)]) -> (Self, Vec<String>) {
+        let mut routes = Self::default();
+        let mut unmatched: Vec<String> = Vec::new();
+        for c in &cfg.channels {
+            let wanted = c.discord.channel.trim();
+            if wanted.is_empty() {
+                continue;
+            }
+            let mut found = false;
+            for (id, name) in channels {
+                if !name.eq_ignore_ascii_case(wanted) && id.to_string() != wanted {
+                    continue;
+                }
+                found = true;
+                if matches!(c.direction, ChatDirection::Both | ChatDirection::DiscordToWow) {
+                    routes.to_wow.entry(*id).or_default().push(c.wow.clone());
+                }
+                if matches!(c.direction, ChatDirection::Both | ChatDirection::WowToDiscord) {
+                    let key = (tp_for(c.wow.tp), c.wow.channel.as_ref().map(|s| s.to_lowercase()));
+                    routes.to_discord.entry(key).or_default().push(DiscordRoute {
+                        channel_id: *id,
+                        channel_name: name.clone(),
+                        config: c.discord.clone(),
+                    });
+                }
+            }
+            if !found && !unmatched.iter().any(|u| u == wanted) {
+                unmatched.push(wanted.to_owned());
+            }
+        }
+        (routes, unmatched)
+    }
+}
+
+pub struct Bridge {
+    cfg: Arc<Config>,
+    routes: Routes,
+    dir: Option<Arc<dyn Directory>>,
+    links: LinkResolver,
+    filters: Filters,
+    realm: String,
+    in_world: bool,
+}
+
+impl Bridge {
+    #[must_use]
+    pub fn new(cfg: Arc<Config>) -> Self {
+        let links = LinkResolver::new(
+            cfg.wow.expansion,
+            cfg.discord.item_database.as_deref(),
+            &cfg.discord.link_urls,
+        );
+        let locals = cfg
+            .channels
+            .iter()
+            .flat_map(|c| [c.wow.filters.as_ref(), c.discord.filters.as_ref()])
+            .flatten();
+        let filters = Filters::new(cfg.filters.as_ref(), locals);
+        Self {
+            cfg,
+            routes: Routes::default(),
+            dir: None,
+            links,
+            filters,
+            realm: String::new(),
+            in_world: false,
+        }
+    }
+
+    pub fn on_ready(&mut self, dir: Arc<dyn Directory>) -> Vec<String> {
+        let (routes, unmatched) = Routes::build(&self.cfg, &dir.text_channels());
+        self.routes = routes;
+        self.dir = Some(dir);
+        unmatched
+    }
+
+    pub fn on_game(&mut self, e: &GameEvent) -> Vec<Action> {
+        let presence = |s: &str| Action::Discord(DiscordCommand::Presence(s.to_owned()));
+        match e {
+            GameEvent::Connected { realm } => {
+                self.realm.clone_from(realm);
+                Vec::new()
+            }
+            GameEvent::InWorld { .. } => {
+                self.in_world = true;
+                vec![presence(&self.realm)]
+            }
+            GameEvent::Chat(m) => self.wow_to_discord(m),
+            GameEvent::Disconnected { .. } => {
+                let mut actions = vec![presence("Connecting...")];
+                if std::mem::replace(&mut self.in_world, false) {
+                    actions.extend(self.wow_to_discord(&ChatMessage {
+                        tp: tp::SYSTEM,
+                        lang: 0,
+                        sender_guid: 0,
+                        sender: None,
+                        sender_class: None,
+                        channel: None,
+                        text: "Disconnected from server!".to_owned(),
+                    }));
+                }
+                actions
+            }
+            GameEvent::LoginRefused { .. } => {
+                self.in_world = false;
+                vec![presence("Login refused")]
+            }
+        }
+    }
+
+    fn wow_to_discord(&self, m: &ChatMessage) -> Vec<Action> {
+        let Some(dir) = &self.dir else {
+            error!("Discord not connected, dropped: {}", m.text);
+            return Vec::new();
+        };
+        let key = (m.tp, m.channel.as_ref().map(|s| s.to_lowercase()));
+        let Some(routes) = self.routes.to_discord.get(&key) else {
+            return Vec::new();
+        };
+        let resolved = emoji::resolve_custom(&text::strip_color_coding(&self.links.resolve(&m.text)), |n| {
+            dir.emoji(n)
+        });
+        let mut actions = Vec::new();
+        for route in routes {
+            let (tagged, errors) = if m.sender.is_some() {
+                let (members, usernames) = dir.channel_members(route.channel_id);
+                tags::resolve(&resolved, &members, &usernames, &dir.roles())
+            } else {
+                (resolved.clone(), Vec::new())
+            };
+            let message = text::escape_markdown(&tagged);
+            let time = text::now_hms();
+            let user = m.sender.as_deref().unwrap_or("");
+            let target = m.channel.as_deref().unwrap_or("");
+            let formatted = text::apply_format(&route.config.format, &time, user, &message, target);
+            let filtered = self.filters.matches(route.config.filters.as_ref(), &formatted);
+            info!(
+                "{}WoW->Discord({}) {formatted}",
+                if filtered { "FILTERED " } else { "" },
+                route.channel_name
+            );
+            if !filtered {
+                let command = match &m.sender {
+                    Some(sender) if self.cfg.discord.webhook_relay => DiscordCommand::Relay {
+                        channel_id: route.channel_id,
+                        username: sender.clone(),
+                        avatar_url: self.avatar(m.sender_class).or_else(|| dir.bot_avatar_url()),
+                        text: text::apply_format(
+                            &text::webhook_format(&route.config.format),
+                            &time,
+                            user,
+                            &message,
+                            target,
+                        ),
+                        fallback_text: formatted,
+                    },
+                    _ => DiscordCommand::Post {
+                        channel_id: route.channel_id,
+                        text: formatted,
+                    },
+                };
+                actions.push(Action::Discord(command));
+            }
+            if self.cfg.discord.enable_tag_failed_notifications {
+                for e in errors {
+                    actions.push(Action::Game(GameCommand::SendChat {
+                        tp: tp::WHISPER,
+                        text: e.clone(),
+                        target: m.sender.clone(),
+                    }));
+                    actions.push(Action::Discord(DiscordCommand::Post {
+                        channel_id: route.channel_id,
+                        text: e,
+                    }));
+                }
+            }
+        }
+        actions
+    }
+
+    fn avatar(&self, class: Option<u8>) -> Option<String> {
+        let slug = icon_slug(class?, self.cfg.wow.expansion, self.cfg.wow.coa)?;
+        let base = self.cfg.discord.class_icon_base_url.trim();
+        Some(if base.is_empty() {
+            format!("{DEFAULT_ICON_BASE}{slug}.png")
+        } else {
+            format!("{}/{slug}.png", base.trim_end_matches('/'))
+        })
+    }
+
+    pub fn on_discord(&mut self, m: &IncomingMessage) -> Vec<Action> {
+        let Some(targets) = self.routes.to_wow.get(&m.channel_id) else {
+            return Vec::new();
+        };
+        let name = m.author_name.replace('|', "||");
+        let mut content = emoji::to_wow(&m.text);
+        if let Some(to) = &m.reply_to {
+            content = if content.is_empty() {
+                format!("@{to}")
+            } else {
+                format!("@{to} {content}")
+            };
+        }
+        let message = std::iter::once(content.as_str())
+            .chain(m.attachments.iter().map(String::as_str))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if message.is_empty() {
+            error!(
+                "Received a message in channel {} but {EMPTY_CONTENT}",
+                m.channel_name
+            );
+            return Vec::new();
+        }
+        let discord = &self.cfg.discord;
+        let mut actions = Vec::new();
+        for wow in targets {
+            let pieces = if text::should_send_directly(
+                &message,
+                discord.enable_dot_commands,
+                &discord.dot_commands_whitelist,
+            ) {
+                vec![message.clone()]
+            } else {
+                text::split_for_wow(&wow.format, &text::now_hms(), &name, &message)
+            };
+            for piece in pieces {
+                let filtered = self.filters.matches(wow.filters.as_ref(), &piece);
+                let target = wow.channel.clone().unwrap_or_else(|| format!("{:?}", wow.tp));
+                info!(
+                    "{}Discord->WoW({target}) {piece}",
+                    if filtered { "FILTERED " } else { "" }
+                );
+                if filtered {
+                    continue;
+                }
+                if !self.in_world {
+                    error!("Cannot send message! Not connected to WoW! {piece}");
+                    continue;
+                }
+                actions.push(Action::Game(GameCommand::SendChat {
+                    tp: tp_for(wow.tp),
+                    text: piece,
+                    target: wow.channel.clone(),
+                }));
+            }
+        }
+        actions
+    }
+}

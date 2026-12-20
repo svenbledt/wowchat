@@ -1,15 +1,17 @@
 //! WoWChat: Discord <-> World of Warcraft chat bridge.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context as _;
-use std::sync::Arc;
-use tracing_subscriber::EnvFilter;
-
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
-use wowchat::game::{GameEvent, chat};
-use wowchat::{config, game, realm, supervisor};
+use tracing_subscriber::EnvFilter;
+use wowchat::bridge::{Action, Bridge};
+use wowchat::discord::{DiscordCommand, DiscordEvent};
+use wowchat::game::{GameCommand, GameEvent};
+use wowchat::{config, discord, game, realm, supervisor};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -29,15 +31,23 @@ async fn main() -> anyhow::Result<()> {
 
     let mut realm_only = false;
     let mut file = None;
-    for arg in std::env::args().skip(1) {
+    let mut env_file = PathBuf::from(".env");
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--realm-only" => realm_only = true,
+            "--env-file" => {
+                env_file = args
+                    .next()
+                    .map(PathBuf::from)
+                    .context("--env-file needs a path")?;
+            }
             path => file = Some(PathBuf::from(path)),
         }
     }
-    let dotenv = match std::fs::read_to_string(".env") {
+    let dotenv = match std::fs::read_to_string(&env_file) {
         Ok(text) => {
-            tracing::info!("Loaded .env");
+            tracing::info!("Loaded {}", env_file.display());
             config::parse_env_file(&text)
         }
         Err(_) => Vec::new(),
@@ -63,18 +73,143 @@ async fn main() -> anyhow::Result<()> {
     if cfg.wow.coa {
         let _ = game::prepare_attestation(&cfg);
     }
-    let cfg = Arc::new(cfg);
-    let (events_tx, mut events_rx) = mpsc::channel(1024);
-    let (_commands_tx, commands_rx) = mpsc::channel(256);
     let shutdown = CancellationToken::new();
     tokio::spawn(stop_on_signal(shutdown.clone()));
-    tokio::spawn(async move {
-        while let Some(event) = events_rx.recv().await {
-            log_event(&event);
+    run(Arc::new(cfg), shutdown).await
+}
+
+/// Discord first, then the game once Discord is ready, then the bridge until shutdown.
+async fn run(cfg: Arc<config::Config>, shutdown: CancellationToken) -> anyhow::Result<()> {
+    let (discord_tx, mut discord_rx) = mpsc::channel(1024);
+    let (to_discord, discord_commands) = mpsc::channel(1024);
+    let (dir_tx, dir_rx) = watch::channel(None);
+    let mut discord = tokio::spawn(discord::run_discord(
+        cfg.discord.token.clone(),
+        discord_tx,
+        discord_commands,
+        dir_tx,
+        shutdown.clone(),
+    ));
+    let mut bridge = Bridge::new(Arc::clone(&cfg));
+
+    // Scala logs into WoW only once Discord is up, so nothing from the game is dropped.
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => return finish(discord).await,
+            event = discord_rx.recv() => match event {
+                Some(DiscordEvent::Ready) => {
+                    on_ready(&mut bridge, &dir_rx);
+                    break;
+                }
+                Some(_) => {}
+                None => return finish(discord).await,
+            },
         }
-    });
-    supervisor::supervise(cfg, events_tx, commands_rx, shutdown).await;
-    Ok(())
+    }
+
+    let (game_tx, mut game_rx) = mpsc::channel(1024);
+    let (to_game, game_commands) = mpsc::channel(256);
+    let mut game_task = tokio::spawn(supervisor::supervise(
+        cfg,
+        game_tx,
+        game_commands,
+        shutdown.clone(),
+    ));
+    let out = Outboxes {
+        discord: to_discord,
+        game: to_game,
+    };
+    let mut discord_result = None;
+    let channels = Inboxes {
+        game: &mut game_rx,
+        discord: &mut discord_rx,
+        dir: &dir_rx,
+    };
+    if channels.relay(&mut bridge, &out, &shutdown).await {
+        discord_result = Some((&mut discord).await);
+    }
+    shutdown.cancel();
+    let wait = async {
+        let _ = (&mut game_task).await;
+        match discord_result {
+            Some(r) => r,
+            None => (&mut discord).await,
+        }
+    };
+    match tokio::time::timeout(Duration::from_secs(5), wait).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(e)) => Err(e.into()),
+        Err(_) => {
+            tracing::warn!("Shutdown took longer than 5 s; exiting anyway");
+            Ok(())
+        }
+    }
+}
+
+struct Inboxes<'a> {
+    game: &'a mut mpsc::Receiver<GameEvent>,
+    discord: &'a mut mpsc::Receiver<DiscordEvent>,
+    dir: &'a watch::Receiver<Option<Arc<dyn discord::Directory>>>,
+}
+
+impl Inboxes<'_> {
+    /// Returns true when the Discord task ended on its own.
+    async fn relay(self, bridge: &mut Bridge, out: &Outboxes, shutdown: &CancellationToken) -> bool {
+        let (game_rx, discord_rx, dir_rx) = (self.game, self.discord, self.dir);
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => return false,
+                event = game_rx.recv() => match event {
+                    Some(event) => {
+                        log_event(&event);
+                        out.dispatch(bridge.on_game(&event)).await;
+                    }
+                    None => return false,
+                },
+                event = discord_rx.recv() => match event {
+                    Some(DiscordEvent::Ready) => on_ready(bridge, dir_rx),
+                    Some(DiscordEvent::Message(m)) => out.dispatch(bridge.on_discord(&m)).await,
+                    Some(DiscordEvent::Disconnected) => tracing::warn!("Disconnected from Discord, reconnecting..."),
+                    None => return true,
+                },
+            }
+        }
+    }
+}
+
+async fn finish(discord: tokio::task::JoinHandle<anyhow::Result<()>>) -> anyhow::Result<()> {
+    match tokio::time::timeout(Duration::from_secs(5), discord).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(e)) => Err(e.into()),
+        Err(_) => Ok(()),
+    }
+}
+
+fn on_ready(bridge: &mut Bridge, dir: &watch::Receiver<Option<Arc<dyn discord::Directory>>>) {
+    let Some(dir) = dir.borrow().clone() else { return };
+    for value in bridge.on_ready(dir) {
+        tracing::warn!("Configured channel {value} matches no Discord text channel");
+    }
+}
+
+struct Outboxes {
+    discord: mpsc::Sender<DiscordCommand>,
+    game: mpsc::Sender<GameCommand>,
+}
+
+impl Outboxes {
+    async fn dispatch(&self, actions: Vec<Action>) {
+        for action in actions {
+            match action {
+                Action::Discord(c) => {
+                    let _ = self.discord.send(c).await;
+                }
+                Action::Game(c) => {
+                    let _ = self.game.send(c).await;
+                }
+            }
+        }
+    }
 }
 
 fn log_event(event: &GameEvent) {
@@ -83,25 +218,9 @@ fn log_event(event: &GameEvent) {
         GameEvent::InWorld { character } => tracing::info!("in world as {character}"),
         GameEvent::Disconnected { reason } => tracing::info!("disconnected: {reason}"),
         GameEvent::LoginRefused { reason } => tracing::info!("login refused: {reason}"),
-        GameEvent::Chat(m) => tracing::info!(
-            "[{}] {}: {}",
-            m.channel.as_deref().unwrap_or(chat_name(m.tp)),
-            m.sender.as_deref().unwrap_or("-"),
-            m.text
-        ),
-    }
-}
-
-fn chat_name(tp: u8) -> &'static str {
-    match tp {
-        chat::tp::SYSTEM => "system",
-        chat::tp::SAY => "say",
-        chat::tp::GUILD => "guild",
-        chat::tp::OFFICER => "officer",
-        chat::tp::YELL => "yell",
-        chat::tp::WHISPER => "whisper",
-        chat::tp::EMOTE | chat::tp::TEXT_EMOTE => "emote",
-        _ => "chat",
+        GameEvent::Chat(m) => {
+            tracing::debug!("[{}] {}: {}", m.tp, m.sender.as_deref().unwrap_or("-"), m.text);
+        }
     }
 }
 

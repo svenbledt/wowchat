@@ -20,6 +20,10 @@ services:
       - ACHIEVEMENT_ANNOUNCEMENTS_ENABLED=${ACHIEVEMENT_ANNOUNCEMENTS_ENABLED:-1}
       # Post Details! damage meter reports as one styled card instead of line by line (0 = off, 1 = on)
       - DETAILS_REPORTS_ENABLED=${DETAILS_REPORTS_ENABLED:-1}
+      # Post WoW chat through a channel webhook as the character, with its class icon (0 = bot messages)
+      - DISCORD_WEBHOOK_RELAY=${DISCORD_WEBHOOK_RELAY:-1}
+      # Where the class icons are served; empty = the PNGs in this repository on GitHub
+      - CLASS_ICON_BASE_URL=${CLASS_ICON_BASE_URL:-}
       - GUILD_ROLE_SYNC_ENABLED=${GUILD_ROLE_SYNC_ENABLED}
       - GUILD_ROLE_ID=${GUILD_ROLE_ID}
 
