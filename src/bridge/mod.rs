@@ -1,5 +1,6 @@
 //! Routing and formatting between WoW chat and Discord (Discord.scala, MessageResolver.scala).
 
+pub mod details;
 pub mod emoji;
 pub mod filters;
 pub mod links;
@@ -98,6 +99,7 @@ pub struct Bridge {
     /// Notification key → the channels its `channel` setting names.
     event_channels: HashMap<String, Vec<u64>>,
     who: who::Pending,
+    details: details::Collector,
     /// Role id and officer-note pattern, when role sync is on.
     role_sync: Option<(u64, fancy_regex::Regex)>,
 }
@@ -124,6 +126,7 @@ impl Bridge {
             guild: None,
             event_channels: HashMap::new(),
             who: who::Pending::default(),
+            details: details::Collector::default(),
             role_sync,
             links,
             filters,
@@ -266,11 +269,40 @@ impl Bridge {
 
     /// Timers: who requests the server never answered.
     pub fn on_tick(&mut self, now: std::time::Instant) -> Vec<Action> {
-        self.who
+        let mut actions: Vec<Action> = self
+            .who
             .expired(now)
             .into_iter()
             .map(|(reply, name)| followup(&reply, vec![cards::not_found(&name)]))
-            .collect()
+            .collect();
+        for report in self.details.due(now) {
+            actions.extend(self.post_report(&report));
+        }
+        actions
+    }
+
+    fn post_report(&self, report: &details::Report) -> Vec<Action> {
+        let Some(routes) = self.routes.to_discord.get(&report.key) else {
+            return Vec::new();
+        };
+        let plain = details::plain_text(report);
+        let mut actions = Vec::new();
+        for route in routes {
+            let filtered = self.filters.matches(route.config.filters.as_ref(), &plain);
+            info!(
+                "{}WoW->Discord({}) Details! report by {}:\n{plain}",
+                if filtered { "FILTERED " } else { "" },
+                route.channel_name,
+                report.sender
+            );
+            if !filtered {
+                actions.push(Action::Discord(DiscordCommand::Cards {
+                    channel_id: route.channel_id,
+                    cards: details::render(report),
+                }));
+            }
+        }
+        actions
     }
 
     fn who_result(&mut self, results: &[crate::game::guild::WhoEntry]) -> Vec<Action> {
@@ -443,19 +475,37 @@ impl Bridge {
             .collect()
     }
 
-    fn wow_to_discord(&self, m: &ChatMessage) -> Vec<Action> {
-        let Some(dir) = &self.dir else {
+    fn wow_to_discord(&mut self, m: &ChatMessage) -> Vec<Action> {
+        let Some(dir) = self.dir.clone() else {
             error!("Discord not connected, dropped: {}", m.text);
             return Vec::new();
         };
         let key = (m.tp, m.channel.as_ref().map(|s| s.to_lowercase()));
-        let Some(routes) = self.routes.to_discord.get(&key) else {
+        if !self.routes.to_discord.contains_key(&key) {
             return Vec::new();
-        };
+        }
         let resolved = emoji::resolve_custom(&text::strip_color_coding(&self.links.resolve(&m.text)), |n| {
             dir.emoji(n)
         });
         let mut actions = Vec::new();
+        if let Some(sender) = m
+            .sender
+            .as_deref()
+            .filter(|_| self.cfg.discord.enable_details_reports)
+        {
+            let offer = self
+                .details
+                .offer(&key, sender, &resolved, std::time::Instant::now());
+            if let Some(report) = offer.flushed {
+                actions.extend(self.post_report(&report));
+            }
+            if offer.swallow {
+                return actions;
+            }
+        }
+        let Some(routes) = self.routes.to_discord.get(&key) else {
+            return actions;
+        };
         for route in routes {
             let (tagged, errors) = if m.sender.is_some() {
                 let (members, usernames) = dir.channel_members(route.channel_id);

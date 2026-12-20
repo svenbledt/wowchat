@@ -43,7 +43,8 @@ pub fn text(content: impl Into<String>) -> Component {
     })
 }
 
-fn divider() -> Component {
+#[must_use]
+pub fn divider() -> Component {
     Component::Separator(Separator {
         divider: Some(true),
         id: None,
