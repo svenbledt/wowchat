@@ -47,12 +47,26 @@ pub fn parse_guild_query_wotlk(body: &[u8]) -> Option<(String, BTreeMap<u8, Stri
 /// SMSG_GUILD_ROSTER (TBC and WotLK): the guild MOTD and the members by guid.
 #[must_use]
 pub fn parse_roster_tbc(body: &[u8]) -> Option<(String, BTreeMap<u64, GuildMember>)> {
+    parse_roster(body, 8 + 48, true)
+}
+
+/// Vanilla ranks are 4 bytes and members have no byte after the class.
+#[must_use]
+pub fn parse_roster_vanilla(body: &[u8]) -> Option<(String, BTreeMap<u64, GuildMember>)> {
+    parse_roster(body, 4, false)
+}
+
+fn parse_roster(
+    body: &[u8],
+    rank_len: usize,
+    tbc_byte: bool,
+) -> Option<(String, BTreeMap<u64, GuildMember>)> {
     let mut r = Reader::new(body);
     let count = r.u32()?;
     let motd = r.cstring()?;
     r.cstring()?;
     let ranks = r.u32()?;
-    r.skip(usize::try_from(ranks).ok()?.checked_mul(8 + 48)?)?;
+    r.skip(usize::try_from(ranks).ok()?.checked_mul(rank_len)?)?;
     let mut members = BTreeMap::new();
     for _ in 0..count {
         let guid = r.u64()?;
@@ -61,7 +75,9 @@ pub fn parse_roster_tbc(body: &[u8]) -> Option<(String, BTreeMap<u64, GuildMembe
         r.skip(4)?;
         let level = r.u8()?;
         let class = r.u8()?;
-        r.skip(1)?;
+        if tbc_byte {
+            r.skip(1)?;
+        }
         let zone = r.u32()?;
         let last_logoff_days = if online { 0.0 } else { f32::from_bits(r.u32()?) };
         let public_note = r.cstring()?;
@@ -264,6 +280,12 @@ pub fn build_who(name: &str) -> bytes::Bytes {
 /// SMSG_WHO (TBC and WotLK carry a gender byte before the zone).
 #[must_use]
 pub fn parse_who_wotlk(body: &[u8]) -> Option<Vec<WhoEntry>> {
+    parse_who(body, true)
+}
+
+/// SMSG_WHO; Vanilla has no gender byte.
+#[must_use]
+pub fn parse_who(body: &[u8], gender: bool) -> Option<Vec<WhoEntry>> {
     let mut r = Reader::new(body);
     let count = r.u32()?;
     r.u32()?;
@@ -274,7 +296,9 @@ pub fn parse_who_wotlk(body: &[u8]) -> Option<Vec<WhoEntry>> {
             let level = r.u32()?;
             let class = u8::try_from(r.u32()? & 0xFF).ok()?;
             let race = r.u32()?;
-            r.skip(1)?;
+            if gender {
+                r.skip(1)?;
+            }
             let zone = r.u32()?;
             Some(WhoEntry {
                 name,

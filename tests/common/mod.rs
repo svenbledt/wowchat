@@ -1,6 +1,8 @@
 //! Helpers shared by the integration tests.
 #![allow(dead_code, clippy::unwrap_used)]
 
+pub mod proto_kat;
+
 use serde_json::Value;
 
 pub fn fixture(name: &str) -> Value {

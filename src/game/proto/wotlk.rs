@@ -2,9 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use bytes::{BufMut as _, Bytes, BytesMut};
+use bytes::Bytes;
 
-use super::{AuthInput, Character, ParsedChat, Protocol, Roster};
+use super::{
+    AuthInput, Character, ParsedChat, Protocol, Roster, auth_result, find_character, guild_query,
+    join_channel_tbc, parse_motd,
+};
 use crate::config::Expansion;
 use crate::crypto::header::WotlkCrypt;
 use crate::game::guild::{self, GuildEventKind, GuildSnapshot, WhoEntry};
@@ -30,36 +33,11 @@ impl Protocol for Wotlk {
     }
 
     fn auth_result(&self, body: &[u8]) -> (Option<u8>, Option<u32>) {
-        let mut r = Reader::new(body);
-        let code = r.u8();
-        if code != Some(0x1B) {
-            return (code, None);
-        }
-        if r.remaining() >= 13 {
-            r.skip(10);
-        }
-        (code, Some(r.u32().unwrap_or(0)))
+        auth_result(body)
     }
 
     fn find_character(&self, body: &[u8], wanted_lower: &str) -> Option<Character> {
-        let mut r = Reader::new(body);
-        for _ in 0..r.u8()? {
-            let guid = r.u64()?;
-            let name = r.cstring()?;
-            let race = r.u8()?;
-            r.skip(8 + 4 + 4 + 12)?;
-            let guild_guid = u64::from(r.u32()?);
-            if name.to_lowercase() == wanted_lower {
-                return Some(Character {
-                    guid,
-                    name,
-                    race,
-                    guild_guid,
-                });
-            }
-            r.skip(4 + 4 + 1 + 12 + 19 * 9 + 4 * 9)?;
-        }
-        None
+        find_character(body, wanted_lower, 4 + 4 + 1 + 12 + 19 * 9 + 4 * 9)
     }
 
     fn player_login(&self, guid: u64) -> Bytes {
@@ -67,12 +45,7 @@ impl Protocol for Wotlk {
     }
 
     fn join_channel(&self, id: u32, name: &str) -> Bytes {
-        let mut b = BytesMut::with_capacity(8 + name.len());
-        b.put_u32_le(id);
-        b.put_slice(&[0, 1]);
-        b.put_slice(name.as_bytes());
-        b.put_slice(&[0, 0]);
-        b.freeze()
+        join_channel_tbc(id, name)
     }
 
     fn parse_chat(
@@ -115,7 +88,7 @@ impl Protocol for Wotlk {
     }
 
     fn guild_query(&self, guild_guid: u64, _self_guid: u64) -> Bytes {
-        Bytes::copy_from_slice(&u32::try_from(guild_guid).unwrap_or(0).to_le_bytes())
+        guild_query(guild_guid)
     }
 
     fn parse_guild_query(&self, body: &[u8]) -> Option<(String, BTreeMap<u8, String>)> {
@@ -140,13 +113,7 @@ impl Protocol for Wotlk {
     }
 
     fn parse_motd(&self, body: &[u8]) -> Vec<String> {
-        let mut r = Reader::new(body);
-        let mut lines = Vec::new();
-        for _ in 0..r.u32().unwrap_or(0) {
-            let Some(text) = r.cstring() else { break };
-            lines.push(text);
-        }
-        lines
+        parse_motd(body)
     }
 
     fn parse_notification(&self, body: &[u8]) -> Option<String> {
@@ -155,6 +122,10 @@ impl Protocol for Wotlk {
 
     fn parse_server_message(&self, body: &[u8]) -> Option<String> {
         chat::parse_server_message(body)
+    }
+
+    fn keep_alive(&self) -> bool {
+        true
     }
 
     fn time_sync(&self) -> bool {

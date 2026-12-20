@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use bytes::{BufMut as _, Bytes, BytesMut};
 
 use super::events::ChatMessage;
+use super::opcodes::from_wire;
 use super::opcodes::wotlk::SMSG_GM_MESSAGECHAT;
 use super::reader::Reader;
-use crate::config::ChatType;
+use crate::config::{ChatType, Expansion};
 
 /// Chat types for TBC and later (GamePackets.ChatEvents).
 pub mod tp {
@@ -62,6 +63,17 @@ pub fn parse_chat_wotlk(
     self_guid: u64,
     wants: &dyn Fn(u8, Option<&str>) -> bool,
 ) -> Option<ChatMessage> {
+    parse_chat_tbc(body, id == SMSG_GM_MESSAGECHAT, self_guid, wants)
+}
+
+/// TBC and WotLK layout; `gm_header`: WotLK's GM chat carries the GM's name first.
+#[must_use]
+pub fn parse_chat_tbc(
+    body: &[u8],
+    gm_header: bool,
+    self_guid: u64,
+    wants: &dyn Fn(u8, Option<&str>) -> bool,
+) -> Option<ChatMessage> {
     let mut r = Reader::new(body);
     let tp = r.u8()?;
     let lang = r.i32()?;
@@ -73,7 +85,7 @@ pub fn parse_chat_wotlk(
         return None;
     }
     r.skip(4)?;
-    if id == SMSG_GM_MESSAGECHAT {
+    if gm_header {
         r.skip(4)?;
         r.cstring()?;
     }
@@ -116,6 +128,62 @@ pub fn build_chat(tp: u8, lang: i32, text: &str, target: Option<&str>) -> Bytes 
     out.put_slice(text.as_bytes());
     out.put_u8(0);
     out.freeze()
+}
+
+/// Vanilla SMSG_MESSAGECHAT (GamePacketHandler.scala `parseChatMessage`); types are renumbered.
+#[must_use]
+pub fn parse_chat_vanilla(
+    body: &[u8],
+    self_guid: u64,
+    wants: &dyn Fn(u8, Option<&str>) -> bool,
+) -> Option<ChatMessage> {
+    let mut r = Reader::new(body);
+    let wire = r.u8()?;
+    let lang = r.i32()?;
+    if lang == -1 {
+        return None;
+    }
+    let tp = from_wire(Expansion::Vanilla, wire)?;
+    let channel = if tp == tp::CHANNEL {
+        let name = r.cstring()?;
+        r.skip(4)?;
+        Some(name)
+    } else {
+        None
+    };
+    let lower = channel.as_ref().map(|c| c.to_lowercase());
+    if !wants(tp, lower.as_deref()) {
+        return None;
+    }
+    let guid = r.u64()?;
+    if tp != tp::SYSTEM && guid == self_guid {
+        return None;
+    }
+    if tp == tp::SAY || tp == tp::YELL {
+        r.skip(8)?;
+    }
+    let len = usize::try_from(r.i32()?).ok()?;
+    let text = String::from_utf8_lossy(r.take(len.checked_sub(1)?)?).into_owned();
+    Some(ChatMessage {
+        tp,
+        lang,
+        sender_guid: guid,
+        sender: None,
+        sender_class: None,
+        channel,
+        text,
+    })
+}
+
+/// SMSG_NAME_QUERY (Vanilla and TBC): guid, name, realm, race, gender, class as u32 each.
+#[must_use]
+pub fn parse_name_query_base(body: &[u8]) -> Option<(u64, String, u8)> {
+    let mut r = Reader::new(body);
+    let guid = r.u64()?;
+    let name = r.cstring()?;
+    r.cstring()?;
+    r.skip(8)?;
+    Some((guid, name, r.u32()?.to_le_bytes()[0]))
 }
 
 /// SMSG_NAME_QUERY (WotLK): packed guid, known flag, name, realm, race, gender, class.

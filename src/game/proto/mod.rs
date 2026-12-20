@@ -2,15 +2,18 @@
 
 use std::collections::BTreeMap;
 
-use bytes::Bytes;
+use bytes::{BufMut as _, Bytes, BytesMut};
 
 use super::GameCodec;
 use super::events::ChatMessage;
 use super::guild::{GuildEventKind, GuildMember, GuildSnapshot, WhoEntry};
 use super::opcodes::Op;
+use super::reader::Reader;
 use super::warden::WardenHandler;
 use crate::config::Expansion;
 
+pub mod tbc;
+pub mod vanilla;
 pub mod wotlk;
 
 pub struct AuthInput<'a> {
@@ -77,6 +80,8 @@ pub trait Protocol: Send + Sync {
     fn parse_motd(&self, body: &[u8]) -> Vec<String>;
     fn parse_notification(&self, body: &[u8]) -> Option<String>;
     fn parse_server_message(&self, body: &[u8]) -> Option<String>;
+    /// Whether CMSG_KEEP_ALIVE is sent (TBC and later).
+    fn keep_alive(&self) -> bool;
     fn time_sync(&self) -> bool;
     fn codec(&self) -> GameCodec;
     fn warden(&self, session_key: &[u8]) -> Box<dyn WardenHandler>;
@@ -85,8 +90,68 @@ pub trait Protocol: Send + Sync {
 #[must_use]
 pub fn for_expansion(e: Expansion) -> Box<dyn Protocol> {
     match e {
-        Expansion::Wotlk | Expansion::Vanilla | Expansion::Tbc | Expansion::Cataclysm | Expansion::Mop => {
-            Box::new(wotlk::Wotlk)
-        }
+        Expansion::Vanilla => Box::new(vanilla::Vanilla),
+        Expansion::Tbc => Box::new(tbc::Tbc),
+        Expansion::Wotlk | Expansion::Cataclysm | Expansion::Mop => Box::new(wotlk::Wotlk),
     }
+}
+
+/// `parseAuthResponse` and the queue position Scala logs for AUTH_WAIT_QUEUE.
+fn auth_result(body: &[u8]) -> (Option<u8>, Option<u32>) {
+    let mut r = Reader::new(body);
+    let code = r.u8();
+    if code != Some(0x1B) {
+        return (code, None);
+    }
+    if r.remaining() >= 13 {
+        r.skip(10);
+    }
+    (code, Some(r.u32().unwrap_or(0)))
+}
+
+/// SMSG_CHAR_ENUM up to Cataclysm; `tail` is what follows the guild id of one character.
+fn find_character(body: &[u8], wanted_lower: &str, tail: usize) -> Option<Character> {
+    let mut r = Reader::new(body);
+    for _ in 0..r.u8()? {
+        let guid = r.u64()?;
+        let name = r.cstring()?;
+        let race = r.u8()?;
+        r.skip(8 + 4 + 4 + 12)?;
+        let guild_guid = u64::from(r.u32()?);
+        if name.to_lowercase() == wanted_lower {
+            return Some(Character {
+                guid,
+                name,
+                race,
+                guild_guid,
+            });
+        }
+        r.skip(tail)?;
+    }
+    None
+}
+
+/// Scala writes `guildGuid.toInt`: the low 32 bits.
+fn guild_query(guild_guid: u64) -> Bytes {
+    Bytes::copy_from_slice(&guild_guid.to_le_bytes()[..4])
+}
+
+fn join_channel_tbc(id: u32, name: &str) -> Bytes {
+    let mut b = BytesMut::with_capacity(8 + name.len());
+    b.put_u32_le(id);
+    b.put_slice(&[0, 1]);
+    b.put_slice(name.as_bytes());
+    b.put_slice(&[0, 0]);
+    b.freeze()
+}
+
+/// SMSG_MOTD (TBC and later): a line count, then the lines.
+fn parse_motd(body: &[u8]) -> Vec<String> {
+    let mut r = Reader::new(body);
+    let mut lines = Vec::new();
+    for _ in 0..r.u32().unwrap_or(0) {
+        let Some(text) = r.cstring() else { break };
+        lines.push(text);
+    }
+    lines
 }

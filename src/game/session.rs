@@ -86,7 +86,7 @@ pub async fn run_session(
     commands: &mut mpsc::Receiver<GameCommand>,
     shutdown: &CancellationToken,
 ) -> Result<(), SessionError> {
-    if cfg.wow.expansion != Expansion::Wotlk {
+    if matches!(cfg.wow.expansion, Expansion::Cataclysm | Expansion::Mop) {
         return Err(SessionError::Refused(format!(
             "{:?} is not supported yet",
             cfg.wow.expansion
@@ -138,7 +138,7 @@ pub async fn run_session(
                 send(&mut conn, Op::CmsgPing, b.freeze()).await?;
                 t.ping_id = t.ping_id.wrapping_add(1);
             }
-            _ = t.keep_alive.tick() => send(&mut conn, Op::CmsgKeepAlive, Bytes::new()).await?,
+            _ = t.keep_alive.tick(), if s.proto.keep_alive() => send(&mut conn, Op::CmsgKeepAlive, Bytes::new()).await?,
             _ = t.hourly.tick() => s.hourly(&mut conn, t.hourly_message.as_deref()).await?,
             _ = t.roster.tick() => {
                 if s.guild.request_roster(Instant::now()) {
