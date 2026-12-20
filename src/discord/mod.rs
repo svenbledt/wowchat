@@ -94,12 +94,14 @@ pub async fn run_discord(
     );
     let (self_id_tx, self_id_rx) = watch::channel(0);
     let (hooks_tx, hooks_rx) = watch::channel(HashSet::new());
+    let (presence_tx, presence_rx) = watch::channel(None);
     let worker = tokio::spawn(run_commands(
         Arc::clone(&http),
         shard.sender(),
         commands,
         self_id_rx,
         hooks_tx,
+        presence_tx,
     ));
     let links = Links {
         cache: &cache,
@@ -107,6 +109,7 @@ pub async fn run_discord(
         directory: &directory,
         self_id: &self_id_tx,
         own_webhooks: &hooks_rx,
+        presence: &presence_rx,
     };
     let result = run_shard(&mut shard, &links, &shutdown).await;
     worker.abort();
@@ -120,6 +123,7 @@ struct Links<'a> {
     directory: &'a watch::Sender<Option<Arc<dyn Directory>>>,
     self_id: &'a watch::Sender<u64>,
     own_webhooks: &'a watch::Receiver<HashSet<u64>>,
+    presence: &'a watch::Receiver<Option<String>>,
 }
 
 async fn run_shard(shard: &mut Shard, links: &Links<'_>, shutdown: &CancellationToken) -> anyhow::Result<()> {
@@ -150,7 +154,13 @@ async fn run_shard(shard: &mut Shard, links: &Links<'_>, shutdown: &Cancellation
                 links.self_id.send_replace(self_id);
                 pending = r.guilds.iter().map(|g| g.id).collect();
                 ready = false;
+                // A fresh session starts without the status set before it.
+                let last = links.presence.borrow().clone();
+                if let Some(text) = last {
+                    set_presence(&shard.sender(), text);
+                }
             }
+            Event::Resumed => info!("Reconnected to Discord"),
             Event::GuildCreate(g) => {
                 pending.remove(&g.id());
             }
@@ -175,7 +185,6 @@ async fn run_shard(shard: &mut Shard, links: &Links<'_>, shutdown: &Cancellation
                     }
                     _ => {}
                 }
-                ready = false;
                 let _ = links.events.send(DiscordEvent::Disconnected).await;
             }
             _ => {}
@@ -209,6 +218,7 @@ async fn run_commands(
     mut commands: mpsc::Receiver<DiscordCommand>,
     mut self_id: watch::Receiver<u64>,
     own_webhooks: watch::Sender<HashSet<u64>>,
+    presence: watch::Sender<Option<String>>,
 ) {
     let mut pool = WebhookPool::new(*self_id.borrow_and_update());
     while let Some(command) = commands.recv().await {
@@ -238,7 +248,10 @@ async fn run_commands(
                     send::post(&http, channel_id, &fallback_text).await;
                 }
             }
-            DiscordCommand::Presence(text) => set_presence(&sender, text),
+            DiscordCommand::Presence(text) => {
+                presence.send_replace(Some(text.clone()));
+                set_presence(&sender, text);
+            }
         }
     }
 }

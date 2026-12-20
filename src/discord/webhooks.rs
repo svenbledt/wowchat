@@ -24,6 +24,8 @@ pub struct Hook {
 pub enum ApiError {
     #[error("missing permission")]
     Forbidden,
+    #[error("missing access")]
+    NoAccess,
     #[error("not found")]
     NotFound,
     #[error("{0}")]
@@ -149,23 +151,44 @@ impl WebhookPool {
     }
 
     fn failed(&mut self, channel: u64, e: &ApiError) {
-        if *e == ApiError::Forbidden {
-            warn!("Missing Manage Webhooks in channel {channel}; posting as the bot");
-            self.fallback.insert(channel);
-        } else {
-            error!("Webhook setup in channel {channel} failed: {e}");
+        match e {
+            ApiError::Forbidden => {
+                warn!("Missing Manage Webhooks in channel {channel}; posting as the bot");
+                self.fallback.insert(channel);
+            }
+            ApiError::NoAccess => {
+                warn!("The bot cannot see channel {channel}; grant it View Channel");
+                self.fallback.insert(channel);
+            }
+            _ => error!("Webhook setup in channel {channel} failed: {e}"),
         }
     }
 }
 
-fn api_error(e: &twilight_http::Error) -> ApiError {
-    match e.kind() {
-        twilight_http::error::ErrorType::Response { status, .. } if status.get() == 403 => {
-            ApiError::Forbidden
-        }
-        twilight_http::error::ErrorType::Response { status, .. } if status.get() == 404 => ApiError::NotFound,
-        _ => ApiError::Other(e.to_string()),
+/// Maps an HTTP status and Discord's JSON error code; 50001 is Missing Access.
+#[must_use]
+pub fn classify(status: u16, code: Option<u64>) -> ApiError {
+    match (status, code) {
+        (403, Some(50001)) => ApiError::NoAccess,
+        (403, _) => ApiError::Forbidden,
+        (404, _) => ApiError::NotFound,
+        _ => ApiError::Other(format!("status {status}")),
     }
+}
+
+fn api_error(e: &twilight_http::Error) -> ApiError {
+    use twilight_http::api_error::ApiError as Body;
+    if let twilight_http::error::ErrorType::Response { status, error, .. } = e.kind() {
+        let code = match error {
+            Body::General(g) => Some(g.code),
+            _ => None,
+        };
+        match classify(status.get(), code) {
+            ApiError::Other(_) => {}
+            known => return known,
+        }
+    }
+    ApiError::Other(e.to_string())
 }
 
 fn channel_id(channel: u64) -> Result<Id<twilight_model::id::marker::ChannelMarker>, ApiError> {

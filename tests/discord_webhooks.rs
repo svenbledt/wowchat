@@ -2,14 +2,14 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use wowchat::discord::send::relay_mentions;
-use wowchat::discord::webhooks::{ApiError, Hook, RelayOutcome, WebhookApi, WebhookPool};
+use wowchat::discord::webhooks::{ApiError, Hook, RelayOutcome, WebhookApi, WebhookPool, classify};
 
 const SELF_ID: u64 = 7;
 
 #[derive(Default)]
 struct Fake {
     listed: Vec<Hook>,
-    forbidden: bool,
+    list_error: Option<ApiError>,
     executes: Mutex<VecDeque<Result<(), ApiError>>>,
     calls: Mutex<Vec<String>>,
     next_id: Mutex<u64>,
@@ -30,8 +30,8 @@ impl WebhookApi for Fake {
     async fn list(&self, channel: u64) -> Result<Vec<Hook>, ApiError> {
         tokio::task::yield_now().await;
         self.log(format!("list {channel}"));
-        if self.forbidden {
-            return Err(ApiError::Forbidden);
+        if let Some(e) = &self.list_error {
+            return Err(e.clone());
         }
         Ok(self.listed.clone())
     }
@@ -111,13 +111,34 @@ async fn creates_when_missing() {
 #[tokio::test]
 async fn forbidden_falls_back_and_warns_once() {
     let api = Fake {
-        forbidden: true,
+        list_error: Some(ApiError::Forbidden),
         ..Fake::default()
     };
     let mut pool = WebhookPool::new(SELF_ID);
     assert_eq!(relay(&mut pool, &api).await, RelayOutcome::Fallback);
     assert_eq!(relay(&mut pool, &api).await, RelayOutcome::Fallback);
     assert_eq!(api.calls(), ["list 5"], "the channel is not asked again");
+}
+
+#[tokio::test]
+async fn hidden_channel_falls_back_and_is_not_asked_again() {
+    let api = Fake {
+        list_error: Some(ApiError::NoAccess),
+        ..Fake::default()
+    };
+    let mut pool = WebhookPool::new(SELF_ID);
+    assert_eq!(relay(&mut pool, &api).await, RelayOutcome::Fallback);
+    assert_eq!(relay(&mut pool, &api).await, RelayOutcome::Fallback);
+    assert_eq!(api.calls(), ["list 5"]);
+}
+
+#[test]
+fn missing_access_is_told_apart_from_missing_permissions() {
+    assert_eq!(classify(403, Some(50001)), ApiError::NoAccess);
+    assert_eq!(classify(403, Some(50013)), ApiError::Forbidden);
+    assert_eq!(classify(403, None), ApiError::Forbidden);
+    assert_eq!(classify(404, Some(10015)), ApiError::NotFound);
+    assert_eq!(classify(500, None), ApiError::Other("status 500".into()));
 }
 
 #[tokio::test]
