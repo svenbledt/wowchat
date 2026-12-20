@@ -11,6 +11,9 @@ use tokio_util::sync::CancellationToken;
 use wowchat::game::{GameEvent, chat};
 use wowchat::{config, realm, supervisor};
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()

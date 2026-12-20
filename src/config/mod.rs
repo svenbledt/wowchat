@@ -201,7 +201,7 @@ pub fn load(file: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Result
         merge(&mut root, user);
     }
     for (var, key) in ENV_MAP {
-        if let Some(value) = env(var).filter(|v| !v.is_empty()) {
+        if let Some(value) = env(var).map(|v| strip_quotes(&v)).filter(|v| !v.is_empty()) {
             set_path(&mut root, key, Value::String(value));
         }
     }

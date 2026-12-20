@@ -128,6 +128,8 @@ pub async fn run_session(
         t.set_missed_tick_behavior(MissedTickBehavior::Delay);
     }
     let mut ping_id: u32 = 0;
+    let idle = tokio::time::sleep(READ_IDLE);
+    tokio::pin!(idle);
 
     loop {
         tokio::select! {
@@ -136,11 +138,14 @@ pub async fn run_session(
                 info!("logged out");
                 return Ok(());
             }
-            frame = timeout(READ_IDLE, conn.next()) => {
+            () = &mut idle => {
+                return Err(SessionError::Disconnected("Network state for reader marked as idle!".into()));
+            }
+            frame = conn.next() => {
+                idle.as_mut().reset(tokio::time::Instant::now() + READ_IDLE);
                 let packet = match frame {
-                    Err(_) => return Err(SessionError::Disconnected("Network state for reader marked as idle!".into())),
-                    Ok(None) => return Err(SessionError::Disconnected("Disconnected from server!".into())),
-                    Ok(Some(p)) => p?,
+                    None => return Err(SessionError::Disconnected("Disconnected from server!".into())),
+                    Some(p) => p?,
                 };
                 let was_in_world = s.in_world;
                 s.handle(&mut conn, packet).await?;

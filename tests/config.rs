@@ -281,3 +281,17 @@ fn env_file_reads_docker_style_values() {
         ]
     );
 }
+
+#[test]
+fn quoted_env_values_lose_their_quotes() {
+    let c = load(
+        None,
+        &env(&with(&[
+            ("WOW_REALM", "\"Pale Reach\""),
+            ("WOW_CHARACTER", "'Baesic'"),
+        ])),
+    )
+    .unwrap();
+    assert_eq!(c.wow.realmlist.name, "Pale Reach");
+    assert_eq!(c.wow.character, "Baesic");
+}

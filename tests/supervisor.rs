@@ -70,3 +70,55 @@ async fn shutdown_sends_logout_and_exits_within_5s() {
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(server.await.unwrap(), [0x00, 0x04, 0x4B, 0x00, 0x00, 0x00]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn silent_server_is_dropped_after_60s_despite_pings() {
+    use std::sync::Arc;
+    use tokio::io::AsyncReadExt as _;
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+    use wowchat::game::{SessionError, run_session};
+    use wowchat::realm::RealmSession;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut sink = vec![0u8; 4096];
+        while sock.read(&mut sink).await.unwrap_or(0) > 0 {}
+    });
+    let vars = [
+        ("DISCORD_TOKEN", "t"),
+        ("WOW_ACCOUNT", "a"),
+        ("WOW_PASSWORD", "p"),
+        ("WOW_CHARACTER", "c"),
+        ("WOW_REALMLIST", "h"),
+        ("WOW_REALM", "r"),
+        ("WOW_VERSION", "3.3.5"),
+    ];
+    let cfg = wowchat::config::load(None, &|k| {
+        vars.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned())
+    })
+    .unwrap();
+    let realm = RealmSession {
+        host: "127.0.0.1".into(),
+        port,
+        realm_name: "r".into(),
+        realm_id: 1,
+        session_key: [0; 40],
+    };
+    let (events_tx, _events_rx) = mpsc::channel(16);
+    let (_commands_tx, mut commands_rx) = mpsc::channel(16);
+    let shutdown = CancellationToken::new();
+    let started = tokio::time::Instant::now();
+    let run = run_session(Arc::new(cfg), realm, events_tx, &mut commands_rx, &shutdown);
+    let result = tokio::time::timeout(Duration::from_secs(300), run)
+        .await
+        .expect("session never noticed the silence");
+    assert!(matches!(result, Err(SessionError::Disconnected(_))));
+    assert!(
+        started.elapsed() < Duration::from_secs(70),
+        "{:?}",
+        started.elapsed()
+    );
+}
