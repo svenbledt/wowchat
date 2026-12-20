@@ -3,7 +3,8 @@
 use bytes::{Buf as _, BufMut as _, Bytes, BytesMut};
 use tokio_util::codec::{Decoder, Encoder};
 
-use super::opcodes::wotlk::CMSG_AUTH_CHALLENGE;
+use super::opcodes::{self, Op};
+use crate::config::Expansion;
 use crate::crypto::header::HeaderCrypt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +24,7 @@ pub struct GameCodec {
     crypt: Box<dyn HeaderCrypt>,
     large_headers: bool,
     pending: Pending,
+    expansion: Expansion,
 }
 
 impl GameCodec {
@@ -33,7 +35,15 @@ impl GameCodec {
             crypt,
             large_headers,
             pending: Pending::None,
+            expansion: Expansion::Wotlk,
         }
+    }
+
+    /// Which opcode table `(Op, body)` items are sent with; WotLK by default.
+    #[must_use]
+    pub fn with_expansion(mut self, e: Expansion) -> Self {
+        self.expansion = e;
+        self
     }
 
     pub fn init_crypt(&mut self, session_key: &[u8]) {
@@ -101,7 +111,7 @@ impl Encoder<Packet> for GameCodec {
     type Error = std::io::Error;
 
     fn encode(&mut self, p: Packet, out: &mut BytesMut) -> Result<(), Self::Error> {
-        let plain = p.id == CMSG_AUTH_CHALLENGE;
+        let plain = opcodes::id(self.expansion, Op::CmsgAuthChallenge) == Some(p.id);
         let header_len = if plain { 4 } else { 6 };
         let size = u16::try_from(p.body.len() + header_len - 2)
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "packet too large"))?;
@@ -115,5 +125,17 @@ impl Encoder<Packet> for GameCodec {
         out.put_slice(&header[..header_len]);
         out.put_slice(&p.body);
         Ok(())
+    }
+}
+
+/// An opcode this expansion lacks (e.g. Vanilla keep-alive) is not sent.
+impl Encoder<(Op, Bytes)> for GameCodec {
+    type Error = std::io::Error;
+
+    fn encode(&mut self, (op, body): (Op, Bytes), out: &mut BytesMut) -> Result<(), Self::Error> {
+        match opcodes::id(self.expansion, op) {
+            Some(id) => self.encode(Packet { id, body }, out),
+            None => Ok(()),
+        }
     }
 }

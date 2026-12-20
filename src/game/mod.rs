@@ -10,6 +10,7 @@ pub mod data;
 mod events;
 pub mod guild;
 pub mod opcodes;
+pub mod proto;
 mod reader;
 mod session;
 pub mod warden;

@@ -13,6 +13,12 @@ const CMSG_MODULE_OK: u8 = 0x01;
 const CMSG_CHEAT_CHECKS_RESULT: u8 = 0x02;
 const CMSG_HASH_RESULT: u8 = 0x04;
 
+/// One Warden variant per expansion family.
+pub trait WardenHandler: Send + Sync {
+    /// The decrypted message id and the encrypted reply, if one is due.
+    fn handle(&mut self, encrypted: &[u8]) -> (u8, Option<Vec<u8>>);
+}
+
 pub struct Warden {
     client: Rc4,
     server: Rc4,
@@ -104,5 +110,11 @@ impl Warden {
         self.client = Rc4::new(&client_key);
         self.server = Rc4::new(&server_key);
         Some(reply)
+    }
+}
+
+impl WardenHandler for Warden {
+    fn handle(&mut self, encrypted: &[u8]) -> (u8, Option<Vec<u8>>) {
+        Warden::handle(self, encrypted)
     }
 }

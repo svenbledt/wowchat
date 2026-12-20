@@ -17,12 +17,12 @@ use super::attestation::{self, Build};
 use super::chat::{self, NameQueue, tp};
 use super::events::{ChatMessage, GameCommand, GameEvent};
 use super::guild::{self, GuildState};
-use super::opcodes::wotlk as op;
+use super::opcodes::{self, Op};
+use super::proto::{self, AuthInput, ParsedChat, Protocol};
 use super::reader::Reader;
-use super::warden::{self, Warden};
-use super::{GameCodec, Packet, auth};
+use super::warden::{self, WardenHandler};
+use super::{GameCodec, Packet};
 use crate::config::{ChatDirection, Config, Expansion, Platform};
-use crate::crypto::header::WotlkCrypt;
 use crate::crypto::hwid;
 use crate::realm::RealmSession;
 
@@ -65,13 +65,15 @@ struct Session {
     events: mpsc::Sender<GameEvent>,
     self_guid: u64,
     lang: i32,
-    guild_guid: u32,
+    guild_guid: u64,
     in_world: bool,
     received_char_enum: bool,
     names: HashMap<u64, (String, u8)>,
     guild: GuildState,
     queue: NameQueue,
-    warden: Option<Warden>,
+    warden: Option<Box<dyn WardenHandler>>,
+    exp: Expansion,
+    proto: Box<dyn Protocol>,
     attestation_warned: bool,
     connected_at: Instant,
 }
@@ -90,7 +92,9 @@ pub async fn run_session(
             cfg.wow.expansion
         )));
     }
-    let Some(mut conn) = connect(&realm, shutdown).await? else {
+    let proto = proto::for_expansion(cfg.wow.expansion);
+    let codec = proto.codec().with_expansion(cfg.wow.expansion);
+    let Some(mut conn) = connect(&realm, shutdown, codec).await? else {
         return Ok(());
     };
     info!("Connected! Authenticating...");
@@ -100,7 +104,7 @@ pub async fn run_session(
         })
         .await;
 
-    let mut s = Session::new(cfg, realm, events);
+    let mut s = Session::new(cfg, realm, events, proto);
     let mut t = Timers::new(&s.cfg);
     let idle = tokio::time::sleep(READ_IDLE);
     tokio::pin!(idle);
@@ -131,14 +135,14 @@ pub async fn run_session(
                 let mut b = BytesMut::with_capacity(8);
                 b.put_u32_le(t.ping_id);
                 b.put_u32_le(90 + rand::random_range(0..50));
-                send(&mut conn, op::CMSG_PING, b.freeze()).await?;
+                send(&mut conn, Op::CmsgPing, b.freeze()).await?;
                 t.ping_id = t.ping_id.wrapping_add(1);
             }
-            _ = t.keep_alive.tick() => send(&mut conn, op::CMSG_KEEP_ALIVE, Bytes::new()).await?,
+            _ = t.keep_alive.tick() => send(&mut conn, Op::CmsgKeepAlive, Bytes::new()).await?,
             _ = t.hourly.tick() => s.hourly(&mut conn, t.hourly_message.as_deref()).await?,
             _ = t.roster.tick() => {
                 if s.guild.request_roster(Instant::now()) {
-                    send(&mut conn, op::CMSG_GUILD_ROSTER, Bytes::new()).await?;
+                    send(&mut conn, Op::CmsgGuildRoster, s.proto.guild_roster()).await?;
                 }
             }
         }
@@ -188,7 +192,11 @@ impl Timers {
 }
 
 /// `None` when shutdown came first.
-async fn connect(realm: &RealmSession, shutdown: &CancellationToken) -> Result<Option<Conn>, SessionError> {
+async fn connect(
+    realm: &RealmSession,
+    shutdown: &CancellationToken,
+    codec: GameCodec,
+) -> Result<Option<Conn>, SessionError> {
     info!(
         "Connecting to game server {} ({}:{})",
         realm.realm_name, realm.host, realm.port
@@ -203,13 +211,15 @@ async fn connect(realm: &RealmSession, shutdown: &CancellationToken) -> Result<O
     }
     .map_err(|_| SessionError::Disconnected("Failed to connect to game server! timed out".into()))??;
     stream.set_nodelay(true)?;
-    Ok(Some(Framed::new(
-        stream,
-        GameCodec::new(Box::new(WotlkCrypt::default()), true),
-    )))
+    Ok(Some(Framed::new(stream, codec)))
 }
 
-async fn send(conn: &mut Conn, id: u16, body: Bytes) -> Result<(), SessionError> {
+async fn send(conn: &mut Conn, op: Op, body: Bytes) -> Result<(), SessionError> {
+    conn.send((op, body)).await?;
+    Ok(())
+}
+
+async fn send_raw(conn: &mut Conn, id: u16, body: Bytes) -> Result<(), SessionError> {
     conn.send(Packet { id, body }).await?;
     Ok(())
 }
@@ -240,8 +250,15 @@ fn attestation_build(cfg: &Config) -> Option<&'static Build> {
 }
 
 impl Session {
-    fn new(cfg: Arc<Config>, realm: RealmSession, events: mpsc::Sender<GameEvent>) -> Self {
+    fn new(
+        cfg: Arc<Config>,
+        realm: RealmSession,
+        events: mpsc::Sender<GameEvent>,
+        proto: Box<dyn Protocol>,
+    ) -> Self {
         Self {
+            exp: cfg.wow.expansion,
+            proto,
             cfg,
             realm,
             events,
@@ -260,7 +277,7 @@ impl Session {
     }
 
     async fn logout(&self, conn: &mut Conn) -> Result<(), SessionError> {
-        send(conn, op::CMSG_LOGOUT_REQUEST, Bytes::new()).await?;
+        send(conn, Op::CmsgLogoutRequest, Bytes::new()).await?;
         info!("logged out");
         Ok(())
     }
@@ -268,10 +285,9 @@ impl Session {
     async fn command(&mut self, conn: &mut Conn, cmd: GameCommand) -> Result<(), SessionError> {
         match cmd {
             GameCommand::SendChat { tp, text, target } => {
-                let body = chat::build_chat(tp, self.lang, &text, target.as_deref());
-                send(conn, op::CMSG_MESSAGECHAT, body).await
+                self.send_chat(conn, tp, &text, target.as_deref()).await
             }
-            GameCommand::Who { name } => send(conn, op::CMSG_WHO, guild::build_who(&name)).await,
+            GameCommand::Who { name } => send(conn, Op::CmsgWho, self.proto.who(&name)).await,
             GameCommand::Logout => self.logout(conn).await,
         }
     }
@@ -280,14 +296,26 @@ impl Session {
         let Some(text) = message.filter(|_| self.in_world && self.guild_guid != 0) else {
             return Ok(());
         };
-        send(
-            conn,
-            op::CMSG_MESSAGECHAT,
-            chat::build_chat(tp::GUILD, self.lang, text, None),
-        )
-        .await?;
+        self.send_chat(conn, tp::GUILD, text, None).await?;
         tracing::debug!("Sent hourly announcement: {text}");
         Ok(())
+    }
+
+    async fn send_chat(
+        &self,
+        conn: &mut Conn,
+        tp: u8,
+        text: &str,
+        target: Option<&str>,
+    ) -> Result<(), SessionError> {
+        let Some((id, body)) = self.proto.build_chat(tp, self.lang, text, target) else {
+            warn!(
+                "Chat type {tp:#04x} cannot be sent on {:?}; dropped: {text}",
+                self.exp
+            );
+            return Ok(());
+        };
+        send_raw(conn, id, body).await
     }
 
     fn wants(&self, t: u8, channel: Option<&str>) -> bool {
@@ -303,14 +331,14 @@ impl Session {
     }
 
     async fn handle(&mut self, conn: &mut Conn, p: Packet) -> Result<(), SessionError> {
-        match p.id {
-            op::SMSG_AUTH_CHALLENGE => self.auth_challenge(conn, &p.body).await,
-            op::SMSG_AUTH_RESPONSE => self.auth_response(conn, &p.body).await,
-            op::SMSG_CHAR_ENUM => self.char_enum(conn, &p.body).await,
-            op::SMSG_LOGIN_VERIFY_WORLD => self.verify_world(conn).await,
-            op::SMSG_MESSAGECHAT | op::SMSG_GM_MESSAGECHAT => self.chat(conn, p.id, &p.body).await,
-            op::SMSG_NAME_QUERY => {
-                if let Some((guid, name, class)) = chat::parse_name_query_wotlk(&p.body) {
+        match opcodes::from_id(self.exp, p.id) {
+            Some(Op::SmsgAuthChallenge) => self.auth_challenge(conn, &p.body).await,
+            Some(Op::SmsgAuthResponse) => self.auth_response(conn, &p.body).await,
+            Some(Op::SmsgCharEnum) => self.char_enum(conn, &p.body).await,
+            Some(Op::SmsgLoginVerifyWorld) => self.verify_world(conn).await,
+            Some(op @ (Op::SmsgMessagechat | Op::SmsgGmMessagechat)) => self.chat(conn, op, &p.body).await,
+            Some(Op::SmsgNameQuery) => {
+                if let Some((guid, name, class)) = self.proto.parse_name(&p.body) {
                     for m in self.queue.resolve(guid, &name, class) {
                         self.emit(GameEvent::Chat(m)).await;
                     }
@@ -321,103 +349,102 @@ impl Session {
                 }
                 Ok(())
             }
-            op::SMSG_GUILD_QUERY => {
-                if let Some((name, ranks)) = guild::parse_guild_query_wotlk(&p.body) {
+            Some(Op::SmsgGuildQuery) => {
+                if let Some((name, ranks)) = self.proto.parse_guild_query(&p.body) {
                     self.guild.on_query(name, ranks);
                 }
                 Ok(())
             }
-            op::SMSG_GUILD_ROSTER => {
-                if let Some((motd, members)) = guild::parse_roster_tbc(&p.body) {
+            Some(Op::SmsgGuildRoster) => {
+                if let Some((motd, members)) = self.proto.parse_roster(&p.body) {
                     let snapshot = self.guild.on_roster(motd, members);
                     self.emit(GameEvent::Guild(snapshot)).await;
                 }
                 Ok(())
             }
-            op::SMSG_GUILD_EVENT => self.guild_event(conn, &p.body).await,
-            op::SMSG_WHO => {
-                if let Some(results) = guild::parse_who_wotlk(&p.body) {
+            Some(
+                op @ (Op::SmsgGuildEvent
+                | Op::SmsgGuildMotd
+                | Op::SmsgGuildRanksUpdate
+                | Op::SmsgGuildInviteAccept
+                | Op::SmsgGuildMemberLogged
+                | Op::SmsgGuildLeave),
+            ) => self.guild_event(conn, op, &p.body).await,
+            Some(Op::SmsgWho) => {
+                if let Some(results) = self.proto.parse_who(&p.body) {
                     self.emit(GameEvent::WhoResult(results)).await;
                 }
                 Ok(())
             }
-            op::SMSG_INVALIDATE_PLAYER => {
-                if let Some(guid) = Reader::new(&p.body).u64() {
+            Some(Op::SmsgInvalidatePlayer) => {
+                if let Some(guid) = self.proto.parse_invalidate(&p.body) {
                     self.names.remove(&guid);
                 }
                 Ok(())
             }
-            op::SMSG_MOTD => {
+            Some(Op::SmsgMotd) => {
                 if self.cfg.wow.enable_server_motd {
-                    let mut r = Reader::new(&p.body);
-                    for _ in 0..r.u32().unwrap_or(0) {
-                        let Some(text) = r.cstring() else { break };
+                    for text in self.proto.parse_motd(&p.body) {
                         self.emit(GameEvent::Chat(system_message(text))).await;
                     }
                 }
                 Ok(())
             }
-            op::SMSG_SERVER_MESSAGE => {
-                if let Some(text) = chat::parse_server_message(&p.body) {
+            Some(Op::SmsgServerMessage) => {
+                if let Some(text) = self.proto.parse_server_message(&p.body) {
                     self.emit(GameEvent::Chat(system_message(text))).await;
                 }
                 Ok(())
             }
-            op::SMSG_NOTIFICATION => {
-                if let Some(text) = Reader::new(&p.body).cstring() {
+            Some(Op::SmsgNotification) => {
+                if let Some(text) = self.proto.parse_notification(&p.body) {
                     info!("Notification: {text}");
                 }
                 Ok(())
             }
-            op::SMSG_CHANNEL_NOTIFY => {
+            Some(Op::SmsgChannelNotify) => {
                 channel_notify(&p.body);
                 Ok(())
             }
-            op::SMSG_TIME_SYNC_REQ => {
+            Some(Op::SmsgTimeSyncReq) if self.proto.time_sync() => {
                 let counter = Reader::new(&p.body).u32().unwrap_or(0);
                 let mut b = BytesMut::with_capacity(8);
                 b.put_u32_le(counter);
                 b.put_u32_le(u32::try_from(self.connected_at.elapsed().as_millis()).unwrap_or(u32::MAX));
-                send(conn, op::CMSG_TIME_SYNC_RESP, b.freeze()).await
+                send(conn, Op::CmsgTimeSyncResp, b.freeze()).await
             }
-            op::SMSG_WARDEN_DATA => self.warden(conn, &p.body).await,
-            op::SMSG_CLIENT_ATTESTATION if self.cfg.wow.coa => self.attestation(conn, &p.body).await,
+            Some(Op::SmsgWardenData) => self.warden(conn, &p.body).await,
+            Some(Op::SmsgClientAttestation) if self.cfg.wow.coa => self.attestation(conn, &p.body).await,
             _ => Ok(()),
         }
     }
 
     async fn auth_challenge(&mut self, conn: &mut Conn, body: &[u8]) -> Result<(), SessionError> {
-        let mut r = Reader::new(body);
-        r.skip(4);
-        let seed = r
-            .take(4)
-            .ok_or_else(|| SessionError::Disconnected("short auth challenge".into()))?;
-        let server_seed = u32::from_be_bytes([seed[0], seed[1], seed[2], seed[3]]);
         let wow = &self.cfg.wow;
-        let payload = auth::auth_session_wotlk(
-            &wow.account,
-            wow.game_build,
-            u32::from(self.realm.realm_id),
-            server_seed,
-            rand::random(),
-            &self.realm.session_key,
-        );
+        let payload = self
+            .proto
+            .auth_session(&AuthInput {
+                account: &wow.account,
+                build: wow.game_build,
+                realm_id: u32::from(self.realm.realm_id),
+                challenge: body,
+                client_seed: rand::random(),
+                session_key: &self.realm.session_key,
+            })
+            .ok_or_else(|| SessionError::Disconnected("short auth challenge".into()))?;
         conn.codec_mut().init_crypt(&self.realm.session_key);
-        send(conn, op::CMSG_AUTH_CHALLENGE, payload).await
+        send(conn, Op::CmsgAuthChallenge, payload).await
     }
 
     async fn auth_response(&mut self, conn: &mut Conn, body: &[u8]) -> Result<(), SessionError> {
-        let mut r = Reader::new(body);
-        match r.u8() {
+        let (code, queue) = self.proto.auth_result(body);
+        match code {
             Some(AUTH_OK) => {
                 info!("Successfully logged in!");
                 self.request_char_enum(conn).await
             }
             Some(AUTH_WAIT_QUEUE) => {
-                if r.remaining() >= 13 {
-                    r.skip(10);
-                }
-                info!("Queue enabled. Position: {}", r.u32().unwrap_or(0));
+                info!("Queue enabled. Position: {}", queue.unwrap_or(0));
                 Ok(())
             }
             Some(code @ (AUTH_BANNED | AUTH_SUSPENDED | AUTH_VERSION_MISMATCH)) => Err(
@@ -433,7 +460,7 @@ impl Session {
         if self.received_char_enum {
             return Ok(());
         }
-        send(conn, op::CMSG_CHAR_ENUM, Bytes::new()).await
+        send(conn, Op::CmsgCharEnum, Bytes::new()).await
     }
 
     async fn char_enum(&mut self, conn: &mut Conn, body: &[u8]) -> Result<(), SessionError> {
@@ -445,22 +472,17 @@ impl Session {
         }
         self.received_char_enum = true;
         let wanted = self.cfg.wow.character.to_lowercase();
-        let Some((guid, name, race, guild_id)) = find_character(body, &wanted) else {
+        let Some(c) = self.proto.find_character(body, &wanted) else {
             return Err(SessionError::Refused(format!(
                 "Character {} not found!",
                 self.cfg.wow.character
             )));
         };
-        info!("Logging in with character {name}");
-        self.self_guid = guid;
-        self.lang = language(race);
-        self.guild_guid = guild_id;
-        send(
-            conn,
-            op::CMSG_PLAYER_LOGIN,
-            Bytes::copy_from_slice(&guid.to_le_bytes()),
-        )
-        .await
+        info!("Logging in with character {}", c.name);
+        self.self_guid = c.guid;
+        self.lang = language(c.race);
+        self.guild_guid = c.guild_guid;
+        send(conn, Op::CmsgPlayerLogin, self.proto.player_login(c.guid)).await
     }
 
     async fn verify_world(&mut self, conn: &mut Conn) -> Result<(), SessionError> {
@@ -474,14 +496,10 @@ impl Session {
         })
         .await;
         if self.guild_guid != 0 {
-            send(
-                conn,
-                op::CMSG_GUILD_QUERY,
-                Bytes::copy_from_slice(&self.guild_guid.to_le_bytes()),
-            )
-            .await?;
+            let query = self.proto.guild_query(self.guild_guid, self.self_guid);
+            send(conn, Op::CmsgGuildQuery, query).await?;
             self.guild.stamp_request(Instant::now());
-            send(conn, op::CMSG_GUILD_ROSTER, Bytes::new()).await?;
+            send(conn, Op::CmsgGuildRoster, self.proto.guild_roster()).await?;
         }
         let channels: Vec<(u32, String)> = self
             .cfg
@@ -499,18 +517,13 @@ impl Session {
             .collect();
         for (id, name) in channels {
             info!("Joining channel {name}");
-            let mut b = BytesMut::with_capacity(8 + name.len());
-            b.put_u32_le(id);
-            b.put_slice(&[0, 1]);
-            b.put_slice(name.as_bytes());
-            b.put_slice(&[0, 0]);
-            send(conn, op::CMSG_JOIN_CHANNEL, b.freeze()).await?;
+            send(conn, Op::CmsgJoinChannel, self.proto.join_channel(id, &name)).await?;
         }
         Ok(())
     }
 
-    async fn guild_event(&mut self, conn: &mut Conn, body: &[u8]) -> Result<(), SessionError> {
-        let Some((kind, strings)) = guild::parse_guild_event(body, false) else {
+    async fn guild_event(&mut self, conn: &mut Conn, op: Op, body: &[u8]) -> Result<(), SessionError> {
+        let Some((kind, strings)) = self.proto.parse_guild_event(op, body, self.guild.snapshot()) else {
             return Ok(());
         };
         let cfg = Arc::clone(&self.cfg);
@@ -530,36 +543,28 @@ impl Session {
             self.emit(GameEvent::GuildEvent { kind, strings }).await;
         }
         if let Some((target, text)) = outcome.whisper {
-            send(
-                conn,
-                op::CMSG_MESSAGECHAT,
-                chat::build_chat(tp::WHISPER, self.lang, &text, Some(&target)),
-            )
-            .await?;
+            self.send_chat(conn, tp::WHISPER, &text, Some(&target)).await?;
             info!("Sent welcome whisper to {target}: {text}");
         }
         if outcome.refresh {
             self.guild.stamp_request(Instant::now());
-            send(conn, op::CMSG_GUILD_ROSTER, Bytes::new()).await?;
+            send(conn, Op::CmsgGuildRoster, self.proto.guild_roster()).await?;
         }
         Ok(())
     }
 
-    async fn chat(&mut self, conn: &mut Conn, id: u16, body: &[u8]) -> Result<(), SessionError> {
-        if let Some((guid, achievement)) = chat::parse_guild_achievement_wotlk(body) {
-            let earner = self.guild.snapshot().members.get(&guid).map(|m| m.name.clone());
-            if let Some(name) = earner {
-                self.emit(GameEvent::Achievement {
-                    name,
-                    id: achievement,
-                })
-                .await;
-            }
-            return Ok(());
-        }
+    async fn chat(&mut self, conn: &mut Conn, op: Op, body: &[u8]) -> Result<(), SessionError> {
         let wants = |t: u8, c: Option<&str>| self.wants(t, c);
-        let Some(mut m) = chat::parse_chat_wotlk(id, body, self.self_guid, &wants) else {
-            return Ok(());
+        let mut m = match self.proto.parse_chat(op, body, self.self_guid, &wants) {
+            Some(ParsedChat::Message(m)) => m,
+            Some(ParsedChat::Achievement { guid, id }) => {
+                let earner = self.guild.snapshot().members.get(&guid).map(|m| m.name.clone());
+                if let Some(name) = earner {
+                    self.emit(GameEvent::Achievement { name, id }).await;
+                }
+                return Ok(());
+            }
+            None => return Ok(()),
         };
         if m.sender_guid == 0 {
             self.emit(GameEvent::Chat(m)).await;
@@ -570,12 +575,7 @@ impl Session {
         } else {
             let guid = m.sender_guid;
             if self.queue.push(m) {
-                send(
-                    conn,
-                    op::CMSG_NAME_QUERY,
-                    Bytes::copy_from_slice(&guid.to_le_bytes()),
-                )
-                .await?;
+                send(conn, Op::CmsgNameQuery, self.proto.name_query(guid)).await?;
             }
         }
         Ok(())
@@ -586,13 +586,14 @@ impl Session {
             return Ok(());
         }
         let key = self.realm.session_key;
+        let proto = &self.proto;
         let w = self.warden.get_or_insert_with(|| {
             info!("Warden handling initialized!");
-            Warden::new(&key)
+            proto.warden(&key)
         });
         let (id, reply) = w.handle(body);
         if let Some(reply) = reply {
-            send(conn, op::CMSG_WARDEN_DATA, Bytes::from(reply)).await?;
+            send(conn, Op::CmsgWardenData, Bytes::from(reply)).await?;
             if id == warden::SMSG_HASH_REQUEST {
                 self.request_char_enum(conn).await?;
             }
@@ -623,7 +624,7 @@ impl Session {
             );
             return Ok(());
         };
-        send(conn, op::CMSG_CLIENT_ATTESTATION, Bytes::from(answer)).await
+        send(conn, Op::CmsgClientAttestation, Bytes::from(answer)).await
     }
 }
 
@@ -659,21 +660,4 @@ fn system_message(text: String) -> ChatMessage {
         channel: None,
         text,
     }
-}
-
-/// WotLK SMSG_CHAR_ENUM: the guid, name, race and guild of the wanted character.
-fn find_character(body: &[u8], wanted_lower: &str) -> Option<(u64, String, u8, u32)> {
-    let mut r = Reader::new(body);
-    for _ in 0..r.u8()? {
-        let guid = r.u64()?;
-        let name = r.cstring()?;
-        let race = r.u8()?;
-        r.skip(8 + 4 + 4 + 12)?;
-        let guild_id = r.u32()?;
-        if name.to_lowercase() == wanted_lower {
-            return Some((guid, name, race, guild_id));
-        }
-        r.skip(4 + 4 + 1 + 12 + 19 * 9 + 4 * 9)?;
-    }
-    None
 }
