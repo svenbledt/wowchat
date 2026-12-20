@@ -27,9 +27,11 @@ pub struct GameCodec {
     expansion: Expansion,
     /// Cataclysm deflates packets with one zlib stream for the whole connection.
     inflater: Option<flate2::Decompress>,
+    mop: bool,
 }
 
 const COMPRESSED: u16 = 0x8000;
+const MOP_COMPRESSED_DATA: u16 = 0x1568;
 /// A packet that claims to inflate past this is refused instead of allocated.
 const MAX_INFLATED: usize = 16 << 20;
 
@@ -43,6 +45,7 @@ impl GameCodec {
             pending: Pending::None,
             expansion: Expansion::Wotlk,
             inflater: None,
+            mop: false,
         }
     }
 
@@ -50,15 +53,22 @@ impl GameCodec {
     #[must_use]
     pub fn with_expansion(mut self, e: Expansion) -> Self {
         self.expansion = e;
-        if e == Expansion::Cataclysm && self.inflater.is_none() {
-            self.inflater = Some(flate2::Decompress::new(true));
+        self.mop = e == Expansion::Mop;
+        if matches!(e, Expansion::Cataclysm | Expansion::Mop) && self.inflater.is_none() {
+            self.inflater = Some(flate2::Decompress::new(e == Expansion::Cataclysm));
         }
         self
     }
 
-    /// GamePacketDecoderCataclysm `decompress`: `id & 0x8000`, then `u32 LE` size and zlib data.
+    /// GamePacketDecoderCataclysm/MoP `decompress`: Cataclysm flags `id & 0x8000` and uses zlib;
+    /// MoP wraps the packet in SMSG_COMPRESSED_DATA (8 checksum bytes, raw deflate, inner id).
     fn inflate(&mut self, id: u16, body: Bytes) -> Result<Packet, std::io::Error> {
-        let Some(z) = self.inflater.as_mut().filter(|_| id & COMPRESSED != 0) else {
+        let compressed = if self.mop {
+            id == MOP_COMPRESSED_DATA
+        } else {
+            id & COMPRESSED != 0
+        };
+        let Some(z) = self.inflater.as_mut().filter(|_| compressed) else {
             return Ok(Packet { id, body });
         };
         let bad = |what: &str| {
@@ -68,6 +78,11 @@ impl GameCodec {
             )
         };
         let (size, data) = body.split_first_chunk::<4>().ok_or_else(|| bad("no size"))?;
+        let data = if self.mop {
+            data.get(8..).ok_or_else(|| bad("no checksums"))?
+        } else {
+            data
+        };
         let size = usize::try_from(u32::from_le_bytes(*size)).map_err(|_| bad("size"))?;
         if size > MAX_INFLATED {
             return Err(bad("too large"));
@@ -79,14 +94,64 @@ impl GameCodec {
         if z.total_out() - before != u64::try_from(size).map_err(|_| bad("size"))? {
             return Err(bad("short"));
         }
-        Ok(Packet {
-            id: id ^ COMPRESSED,
-            body: Bytes::from(out),
-        })
+        if !self.mop {
+            return Ok(Packet {
+                id: id ^ COMPRESSED,
+                body: Bytes::from(out),
+            });
+        }
+        let inner = out.get(..2).ok_or_else(|| bad("no inner id"))?;
+        let id = u16::from_le_bytes([inner[0], inner[1]]);
+        let mut body = Bytes::from(out);
+        body = body.slice(4.min(body.len())..);
+        Ok(Packet { id, body })
+    }
+
+    /// GamePacketEncoderMoP: always a 4-byte header, `u32 LE size << 13 | id` once encrypted.
+    fn encode_mop(&mut self, p: &Packet, plain: bool, out: &mut BytesMut) -> Result<(), std::io::Error> {
+        let too_large = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "packet too large");
+        let mut header = if plain {
+            let size = u16::try_from(p.body.len() + 2).map_err(|_| too_large())?;
+            let mut h = [0u8; 4];
+            h[..2].copy_from_slice(&size.to_le_bytes());
+            h[2..].copy_from_slice(&p.id.to_le_bytes());
+            h
+        } else {
+            let size = u32::try_from(p.body.len())
+                .ok()
+                .filter(|s| *s < 1 << 19)
+                .ok_or_else(too_large)?;
+            ((size << 13) | u32::from(p.id & 0x1FFF)).to_le_bytes()
+        };
+        if !plain {
+            self.crypt.encrypt(&mut header);
+        }
+        out.reserve(4 + p.body.len());
+        out.put_slice(&header);
+        out.put_slice(&p.body);
+        Ok(())
     }
 
     pub fn init_crypt(&mut self, session_key: &[u8]) {
         self.crypt.init(session_key);
+    }
+
+    /// GamePacketDecoderMoP: plain `u16 LE size, u16 LE id`; encrypted `u32 LE size << 13 | id`.
+    fn mop_header(&mut self, mut h: [u8; 4]) -> Result<Pending, std::io::Error> {
+        if !self.crypt.is_init() {
+            let size = usize::from(u16::from_le_bytes([h[0], h[1]]));
+            return Ok(Pending::Body(
+                u16::from_le_bytes([h[2], h[3]]),
+                Self::body_len(size)?,
+            ));
+        }
+        self.crypt.decrypt(&mut h);
+        let raw = u32::from_le_bytes(h);
+        let id = u16::try_from(raw & 0x1FFF).unwrap_or(0);
+        Ok(Pending::Body(
+            id,
+            usize::try_from(raw >> 13).unwrap_or(usize::MAX),
+        ))
     }
 
     fn body_len(size: usize) -> Result<usize, std::io::Error> {
@@ -108,6 +173,10 @@ impl Decoder for GameCodec {
                     }
                     let mut h = [buf[0], buf[1], buf[2], buf[3]];
                     buf.advance(4);
+                    if self.mop {
+                        self.pending = self.mop_header(h)?;
+                        continue;
+                    }
                     if !self.crypt.is_init() {
                         let size = usize::from(u16::from_be_bytes([h[0], h[1]]));
                         self.pending = Pending::Body(u16::from_le_bytes([h[2], h[3]]), Self::body_len(size)?);
@@ -151,6 +220,9 @@ impl Encoder<Packet> for GameCodec {
         let plain = [Op::CmsgAuthChallenge, Op::WowConnection]
             .iter()
             .any(|op| opcodes::id(self.expansion, *op) == Some(p.id));
+        if self.mop {
+            return self.encode_mop(&p, plain, out);
+        }
         let header_len = if plain { 4 } else { 6 };
         let size = u16::try_from(p.body.len() + header_len - 2)
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "packet too large"))?;

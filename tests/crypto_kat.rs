@@ -2,7 +2,7 @@ mod common;
 
 use common::{field, fixture, hex, unhex};
 use num_bigint::BigUint;
-use wowchat::crypto::header::{BasicCrypt, HeaderCrypt, TbcCrypt, WotlkCrypt};
+use wowchat::crypto::header::{BasicCrypt, HeaderCrypt, MopCrypt, TbcCrypt, WotlkCrypt};
 use wowchat::crypto::{hwid, rc4::Rc4, sha1_randx::Sha1Randx, srp::SrpClient};
 
 #[test]
@@ -100,6 +100,11 @@ fn tbc_header_crypt_matches_scala() {
 #[test]
 fn wotlk_header_crypt_matches_scala() {
     check_crypt("wotlk", || Box::new(WotlkCrypt::default()));
+}
+
+#[test]
+fn mop_header_crypt_matches_scala() {
+    check_crypt("mop", || Box::new(MopCrypt::default()));
 }
 
 #[test]

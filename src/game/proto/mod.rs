@@ -13,6 +13,7 @@ use super::warden::WardenHandler;
 use crate::config::Expansion;
 
 pub mod cata;
+pub mod mop;
 pub mod tbc;
 pub mod vanilla;
 pub mod wotlk;
@@ -98,7 +99,8 @@ pub fn for_expansion(e: Expansion) -> Box<dyn Protocol> {
         Expansion::Vanilla => Box::new(vanilla::Vanilla),
         Expansion::Tbc => Box::new(tbc::Tbc),
         Expansion::Cataclysm => Box::new(cata::Cata),
-        Expansion::Wotlk | Expansion::Mop => Box::new(wotlk::Wotlk),
+        Expansion::Mop => Box::new(mop::Mop),
+        Expansion::Wotlk => Box::new(wotlk::Wotlk),
     }
 }
 

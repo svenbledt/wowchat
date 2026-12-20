@@ -86,12 +86,6 @@ pub async fn run_session(
     commands: &mut mpsc::Receiver<GameCommand>,
     shutdown: &CancellationToken,
 ) -> Result<(), SessionError> {
-    if cfg.wow.expansion == Expansion::Mop {
-        return Err(SessionError::Refused(format!(
-            "{:?} is not supported yet",
-            cfg.wow.expansion
-        )));
-    }
     let proto = proto::for_expansion(cfg.wow.expansion);
     let codec = proto.codec().with_expansion(cfg.wow.expansion);
     let Some(mut conn) = connect(&realm, shutdown, codec).await? else {

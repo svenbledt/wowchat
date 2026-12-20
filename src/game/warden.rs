@@ -1,6 +1,7 @@
 //! Warden answers (warden/WardenHandler.scala): the module is acknowledged, never run.
 
 use md5::{Digest as _, Md5};
+use sha2::Sha256;
 
 use super::reader::Reader;
 use crate::crypto::{rc4::Rc4, sha1, sha1_randx::Sha1Randx};
@@ -24,6 +25,7 @@ pub struct Warden {
     server: Rc4,
     module_length: usize,
     module_received: usize,
+    mop: bool,
 }
 
 impl Warden {
@@ -37,11 +39,21 @@ impl Warden {
             server,
             module_length: 0,
             module_received: 0,
+            mop: false,
         }
     }
 
     /// The decrypted message id and the encrypted reply, if one is due.
     pub fn handle(&mut self, encrypted: &[u8]) -> (u8, Option<Vec<u8>>) {
+        let encrypted = if self.mop {
+            let Some((len, rest)) = encrypted.split_first_chunk::<4>() else {
+                return (0xFF, None);
+            };
+            let len = usize::try_from(u32::from_le_bytes(*len)).unwrap_or(usize::MAX);
+            &rest[..len.min(rest.len())]
+        } else {
+            encrypted
+        };
         let mut data = encrypted.to_vec();
         self.server.apply(&mut data);
         let Some((&id, rest)) = data.split_first() else {
@@ -57,14 +69,23 @@ impl Warden {
         (id, reply)
     }
 
+    /// MoP prefixes every reply with its length (WardenHandlerMoP18414 `formResponse`).
     fn encrypt(&mut self, mut out: Vec<u8>) -> Vec<u8> {
         self.client.apply(&mut out);
-        out
+        if !self.mop {
+            return out;
+        }
+        let mut framed = u32::try_from(out.len())
+            .unwrap_or(u32::MAX)
+            .to_le_bytes()
+            .to_vec();
+        framed.extend_from_slice(&out);
+        framed
     }
 
     fn module_use(&mut self, rest: &[u8]) -> Option<Vec<u8>> {
         let mut r = Reader::new(rest);
-        r.skip(16 + 16)?;
+        r.skip(if self.mop { 32 } else { 16 } + 16)?;
         self.module_length = usize::try_from(r.u32()?).ok()?;
         self.module_received = 0;
         Some(self.encrypt(vec![CMSG_MODULE_OK]))
@@ -85,8 +106,13 @@ impl Warden {
         let raw = r.take(len)?;
         let key = &raw[..raw.iter().position(|b| *b == 0).unwrap_or(raw.len())];
         let mut out = vec![CMSG_CHEAT_CHECKS_RESULT];
-        out.extend_from_slice(&sha1(&[key, &0xFEED_FACEu32.to_le_bytes()]));
-        out.extend_from_slice(&Md5::digest(key));
+        if self.mop {
+            out.extend_from_slice(&sha1(&[key]));
+            out.extend_from_slice(&Sha256::digest(key));
+        } else {
+            out.extend_from_slice(&sha1(&[key, &0xFEED_FACEu32.to_le_bytes()]));
+            out.extend_from_slice(&Md5::digest(key));
+        }
         Some(self.encrypt(out))
     }
 
@@ -116,5 +142,23 @@ impl Warden {
 impl WardenHandler for Warden {
     fn handle(&mut self, encrypted: &[u8]) -> (u8, Option<Vec<u8>>) {
         Warden::handle(self, encrypted)
+    }
+}
+
+/// MoP (WardenHandlerMoP18414.scala): 32-byte module names, length-prefixed packets, SHA-256 digest.
+pub struct MopWarden(Warden);
+
+impl MopWarden {
+    #[must_use]
+    pub fn new(session_key: &[u8]) -> Self {
+        let mut w = Warden::new(session_key);
+        w.mop = true;
+        Self(w)
+    }
+}
+
+impl WardenHandler for MopWarden {
+    fn handle(&mut self, encrypted: &[u8]) -> (u8, Option<Vec<u8>>) {
+        self.0.handle(encrypted)
     }
 }

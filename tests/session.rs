@@ -3,7 +3,7 @@ mod common;
 use common::{field, fixture, hex};
 use wowchat::game::chat::{self, NameQueue, tp};
 use wowchat::game::opcodes::wotlk::{SMSG_GM_MESSAGECHAT, SMSG_MESSAGECHAT};
-use wowchat::game::warden::Warden;
+use wowchat::game::warden::{MopWarden, Warden, WardenHandler as _};
 
 const SELF: u64 = 0x99;
 
@@ -129,6 +129,22 @@ fn name_query_queue_preserves_order() {
         "name query fills the class"
     );
     assert_eq!(q.resolve(0x42, "Bob", 8), Vec::new());
+}
+
+#[test]
+fn warden_mop_responses_match_scala() {
+    for session in fixture("warden_mop").as_array().unwrap() {
+        let mut warden = MopWarden::new(&field(session, "session_key"));
+        for step in session["steps"].as_array().unwrap() {
+            let (id, reply) = warden.handle(&field(step, "encrypted"));
+            assert_eq!(u64::from(id), step["id"].as_u64().unwrap());
+            assert_eq!(
+                reply.map(|r| hex(&r)),
+                step["reply"].as_str().map(str::to_owned),
+                "step {id}"
+            );
+        }
+    }
 }
 
 #[test]

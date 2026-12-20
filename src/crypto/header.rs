@@ -114,10 +114,16 @@ fn dropped_rc4(seed: &[u8], session_key: &[u8]) -> Rc4 {
     rc4
 }
 
+impl WotlkCrypt {
+    fn init_with(&mut self, server_seed: &[u8], client_seed: &[u8], session_key: &[u8]) {
+        self.server = Some(dropped_rc4(server_seed, session_key));
+        self.client = Some(dropped_rc4(client_seed, session_key));
+    }
+}
+
 impl HeaderCrypt for WotlkCrypt {
     fn init(&mut self, session_key: &[u8]) {
-        self.server = Some(dropped_rc4(&WOTLK_SERVER_SEED, session_key));
-        self.client = Some(dropped_rc4(&WOTLK_CLIENT_SEED, session_key));
+        self.init_with(&WOTLK_SERVER_SEED, &WOTLK_CLIENT_SEED, session_key);
     }
 
     fn encrypt(&mut self, data: &mut [u8]) {
@@ -134,6 +140,35 @@ impl HeaderCrypt for WotlkCrypt {
 
     fn is_init(&self) -> bool {
         self.server.is_some()
+    }
+}
+
+const MOP_SERVER_SEED: [u8; 16] = [
+    0x08, 0xF1, 0x95, 0x9F, 0x47, 0xE5, 0xD2, 0xDB, 0xA1, 0x3D, 0x77, 0x8F, 0x3F, 0x3E, 0xE7, 0x00,
+];
+const MOP_CLIENT_SEED: [u8; 16] = [
+    0x40, 0xAA, 0xD3, 0x92, 0x26, 0x71, 0x43, 0x47, 0x3A, 0x31, 0x08, 0xA6, 0xE7, 0xDC, 0x98, 0x2A,
+];
+
+/// MoP (GameHeaderCryptMoP.scala): the WotLK scheme with its own HMAC seeds.
+#[derive(Default)]
+pub struct MopCrypt(WotlkCrypt);
+
+impl HeaderCrypt for MopCrypt {
+    fn init(&mut self, session_key: &[u8]) {
+        self.0.init_with(&MOP_SERVER_SEED, &MOP_CLIENT_SEED, session_key);
+    }
+
+    fn encrypt(&mut self, data: &mut [u8]) {
+        self.0.encrypt(data);
+    }
+
+    fn decrypt(&mut self, data: &mut [u8]) {
+        self.0.decrypt(data);
+    }
+
+    fn is_init(&self) -> bool {
+        self.0.is_init()
     }
 }
 
