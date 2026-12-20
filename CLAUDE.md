@@ -60,8 +60,8 @@ workflow under `.github/`; `tools/check.ps1` is the gate.
 
 - The CoA attestation client file (`/app/attestation` in the container, `attestation/` locally)
   is private: never commit it, copy it into the image, or read it in CI.
-- Live tests use the **test account** from the local `.env` (git-ignored), never the production
-  bot account, and post only through the test Discord bot into private test channels.
+- Live tests run with the **production** values from the local `.env` (git-ignored) while the
+  production bot is stopped (user's rule, 2026-12-20). Never test `@everyone` live.
 - Two clients on one account kick each other off: never run a local bot with the production
   account while production is up.
 - `docker builder prune --filter until=…` deletes cache **older** than the filter, i.e. other
