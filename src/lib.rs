@@ -1,5 +1,6 @@
 //! Library crate behind the `wowchat` binary, so integration tests can reach every module.
 
+pub mod bridge;
 pub mod config;
 pub mod crypto;
 pub mod game;
